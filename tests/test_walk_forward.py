@@ -14,7 +14,6 @@ from walk_forward import (
     build_folds,
     default_param_grid,
     evaluate_locked_holdout,
-    pit_screen,
     run_walk_forward,
 )
 
@@ -383,43 +382,17 @@ def test_warmup_can_precede_train_but_still_stops_before_the_embargo(monkeypatch
         assert index.max() < result.holdout_start
 
 
-def test_screen_uses_pit_at_train_start_and_not_the_live_snapshot(monkeypatch):
+def test_screen_runs_at_train_start(monkeypatch):
     calls = []
 
-    def fake_pit(symbols, as_of, lag_days=None):
+    def screen(as_of, symbols):
         calls.append(pd.Timestamp(as_of).normalize())
-        rows = []
-        for symbol in symbols:
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "PE": 10.0 if symbol == "AAA" else 90.0,
-                    "PB": 1.0,
-                    "ROE": 0.25,
-                    "RevenueGrowth": 0.2,
-                    "EarningsGrowth": 0.1,
-                    "MarketCap": 40_000_000_000.0,
-                }
-            )
-        return pd.DataFrame(rows)
+        return [symbol for symbol in symbols if symbol == "AAA"]
 
-    def live(*_args, **_kwargs):
-        raise AssertionError("live snapshot was used")
-
-    monkeypatch.setattr("walk_forward.fetch_fundamentals_pit", fake_pit)
-    monkeypatch.setattr("fundamentals.fetch_fundamentals", live)
     seen = _spy(monkeypatch)
-
     index = pd.date_range("2020-01-01", "2020-12-01", freq="D", inclusive="left")
     close = pd.Series(np.linspace(100, 130, len(index)), index=index)
     prices = {"AAA": _ohlcv(close), "BBB": _ohlcv(close)}
-    screen = pit_screen(
-        pe_max=50,
-        roe_min=0.1,
-        rev_growth_min=0.0,
-        mcap_min=1_000_000_000,
-        use_thresholds=True,
-    )
     result = run_walk_forward(
         prices,
         "買進持有 (Buy & Hold)",
@@ -443,47 +416,16 @@ def test_screen_uses_pit_at_train_start_and_not_the_live_snapshot(monkeypatch):
     assert result.holdout_start not in calls
 
 
-def test_opened_holdout_rescreens_at_its_own_start(monkeypatch):
+def test_opened_holdout_screens_again_at_its_own_start(monkeypatch):
     calls = []
 
-    def fake_pit(symbols, as_of, lag_days=None):
+    def screen(as_of, symbols):
         calls.append(pd.Timestamp(as_of).normalize())
-        return pd.DataFrame(
-            {
-                "symbol": list(symbols),
-                "PE": 12.0,
-                "PB": 1.0,
-                "ROE": 0.2,
-                "RevenueGrowth": 0.1,
-                "EarningsGrowth": 0.1,
-                "MarketCap": 20_000_000_000.0,
-            }
-        )
-
-    scored = []
-
-    def fake_score(df_fundamentals, as_of, active_factors, top_n, method):
-        scored.append(pd.Timestamp(as_of).normalize())
-        out = df_fundamentals.head(1).copy()
-        out["Composite_Score"] = 1.0
-        return out
-
-    monkeypatch.setattr("walk_forward.fetch_fundamentals_pit", fake_pit)
-    monkeypatch.setattr("walk_forward.apply_factor_score", fake_score)
-    monkeypatch.setattr(
-        "fundamentals.fetch_fundamentals",
-        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("live snapshot")),
-    )
+        return list(symbols)[:1]
 
     index = pd.date_range("2020-01-01", "2020-12-01", freq="D", inclusive="left")
     close = pd.Series(np.linspace(50, 80, len(index)), index=index)
     prices = {"AAA": _ohlcv(close), "BBB": _ohlcv(close)}
-    screen = pit_screen(
-        use_thresholds=False,
-        active_factors={"roe": 1.0},
-        top_n=1,
-        method="zscore",
-    )
     result = run_walk_forward(
         prices,
         "買進持有 (Buy & Hold)",
@@ -501,7 +443,6 @@ def test_opened_holdout_rescreens_at_its_own_start(monkeypatch):
     )
 
     assert calls == [result.folds[0].train_start, result.holdout_start]
-    assert scored == calls
     assert result.folds[0].symbols == ["AAA"]
     assert result.holdout.symbols == ["AAA"]
     assert result.holdout.as_of == result.holdout_start

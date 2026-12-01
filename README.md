@@ -29,9 +29,16 @@ backtest run ma_cross --tickers AAPL,MSFT --report
 backtest run buy_and_hold --start 2016-01-01 --end 2024-01-01 --report
 ```
 
-策略名稱：`buy_and_hold`、`ma_cross`、`rsi`、`bollinger`、`macd`、`trend_stop`、`cross_section`、`core_satellite`。
+策略名稱：`buy_and_hold`、`ma_cross`（也叫 `dual_ma`）、`ema_cross`、`donchian`、`turtle`、`keltner`、`bollinger_breakout`、`tsmom`、`supertrend`、`adx`、`rsi`、`bollinger`、`macd`、`trend_stop`、`cross_section`、`etf_rotation`、`dual_momentum`、`risk_parity`、`core_satellite`。
 
-第一次跑要能連到 Yahoo。沒有金鑰。
+多檔策略沒寫代碼時，會自己帶一小組預設標的。第一次跑美股要能連到 Yahoo。沒有金鑰。
+
+換資料來源：
+
+```bash
+backtest run trend_stop --tickers 2330.TW --source finmind --report
+backtest run donchian --tickers BTC-USD --source binance --report
+```
 
 ## 圖上是什麼
 
@@ -92,24 +99,26 @@ pytest
 | `src/backtest_system/strategies/` | 訊號 |
 | `src/backtest_system/research/` | 分段檢驗、對照、報告、圖的樣式 |
 | `src/backtest_system/research/theme.py` | 所有圖共用的顏色和字 |
-| `src/backtest_system/providers/` | Yahoo / Tiingo / Polygon / Shioaji |
+| `src/backtest_system/providers/` | Yahoo、FinMind、Shioaji、ccxt、Tiingo、Polygon |
 
 ### 價格從哪來
 
-用環境變數 `BACKTEST_DATA_PROVIDER`，預設 `yahoo`。
+命令列用 `--source`。沒寫時：美股用 `yahoo`，整組都是台股且設了永豐金鑰用 `shioaji`，否則台股用 `finmind`，整組都是加密貨幣用 `binance`。環境變數 `BACKTEST_DATA_PROVIDER` 會蓋過這個自動選擇。
 
 | 名稱 | 金鑰 | 範圍 |
 | --- | --- | --- |
 | `yahoo` | 無 | 美股、ETF、指數、台股（`.TW`）、加密貨幣 |
+| `finmind` | 無。有 `FINMIND_TOKEN` 可提高額度 | 台股、台股 ETF、台指期。成交價，不還原除權息 |
+| `shioaji` | `SHIOAJI_API_KEY`、`SHIOAJI_SECRET_KEY` | 台股、台股 ETF、台指期、選擇權。只讀 kbars，沒有 K 線時選擇權改讀 ticks |
+| `binance`、`okx` | 無。要先 `pip install -e ".[crypto]"` | 加密貨幣日線，公開行情 |
 | `tiingo` | `TIINGO_API_KEY` | 美股、ETF 日線 |
 | `polygon` | `POLYGON_API_KEY` | 美股、ETF 日線。只還原拆股，不含股息 |
-| `shioaji` | `SHIOAJI_API_KEY`、`SHIOAJI_SECRET_KEY` | 台股、台股 ETF、台指期。成交價，不還原除權息 |
 
 選了要金鑰的來源卻沒設，會直接報錯，不會退回 Yahoo。專案裡不放金鑰。
 
-成功取回的日線寫進 `data_cache/`（已列入 `.gitignore`）。關掉：`BACKTEST_DATA_CACHE=0`。`end` 不含當日。
+成功取回的日線寫進 `data_cache/`（已列入 `.gitignore`），檔名帶著來源。關掉：`BACKTEST_DATA_CACHE=0`。`end` 不含當日。報告頁和 `metrics.json` 都會記下這次用的來源。
 
-Shioaji 只讀行情，不下單。預設模擬環境。`AAPL`、`BTC-USD` 不要走這條。一次執行只有一個資料來源。
+Shioaji 只讀行情，不下單。預設模擬環境。`AAPL`、`BTC-USD` 不要走這條。一次執行只有一個資料來源。Interactive Brokers 和 Alpaca 還沒接。
 
 ```bash
 pip install -r requirements-shioaji.txt
@@ -124,6 +133,7 @@ export SHIOAJI_SECRET_KEY=你的 Secret Key
 | `0050.TW` | `0050` |
 | `TXF` | `TXFR1`（近月連續） |
 | `TXFR1`、`TXFH6` | 原樣 |
+| `TXO18000A4` | 原樣（選擇權要完整代碼） |
 
 日線由一分鐘線合成。股票成交量是張，期貨是口。要連正式環境再設 `SHIOAJI_SIMULATION=0`。
 
@@ -142,18 +152,6 @@ export SHIOAJI_SECRET_KEY=你的 Secret Key
 `market="FUTURES"` 仍用美股那套費用，而且是全額付現，不是保證金。
 
 單一名稱是每檔等分資金、各自全進全出。橫截面是一個現金帳戶按目標權重調倉。核心衛星只在一開始把資金切開。不換匯。
-
-### 基本面用哪一天的數字
-
-歷史篩選只用回測起始日以前看得到的財報，再搭配當天或之前最後一個交易日的收盤價。不會把後來的漲跌算進選股。
-
-Yahoo 免費的季報大約五季、年報大約四年。對不上的欄位是空值，硬門檻會把缺資料的標的拿掉，不補一個數。抓不到法說日或申報日時，假設報表在會計期間結束後 60 天才公開。要改設 `BACKTEST_FUNDAMENTALS_LAG_DAYS`。
-
-設了 `FMP_API_KEY` 時改向 Financial Modeling Prep 拿季報。沒有金鑰或請求失敗，回到 Yahoo。
-
-畫面上可以改勾「Yahoo 今天的快照」。那是現在的數字，有前視，不能當成歷史結果。
-
-這不是 Compustat 或 TEJ，沒有完整的修正史。
 
 ### 報告裡有哪些檔
 
@@ -185,17 +183,31 @@ pytest tests/test_walk_forward.py
 
 參數表多於一組時，報告會附上 Deflated Sharpe，訓練段的 p 值做 Holm。只跑一次、沒有搜尋時，N=1，表上寫「多重檢定：不適用」。
 
-### 三種組合
+### 策略在做什麼
 
-都是下一根開盤成交。沒有盤中觸價。
+都是收盤決定、下一根開盤成交。沒有盤中觸價。
 
-趨勢停損：收盤在慢均線之上才持有，再用 ATR 或百分比從高點往下設停損。跌破之後要先收到均線下、再站上，才算下一段。
+| 名稱 | 一句話 |
+| --- | --- |
+| `ma_cross` / `dual_ma` | 短均線在長均線上面就持有 |
+| `ema_cross` | 快的指數均線在慢的上面就持有 |
+| `donchian` | 收盤創一段新高就持有，跌破一段新低就出場 |
+| `turtle` | 突破進場，用波動決定買多少，並從進場價設停損 |
+| `keltner` | 收盤站上通道上緣就持有，跌回中線就出場 |
+| `bollinger_breakout` | 收盤站上布林上軌就持有，跌回中線就出場 |
+| `supertrend` | 收盤在趨勢線上面就持有 |
+| `adx` | 趨勢夠明顯、而且多方較強才持有 |
+| `tsmom` | 過去一年上漲才持有，波動大就少買 |
+| `trend_stop` | 順著均線持有，從高點回落就停損 |
+| `rsi` | 跌深了就買，漲多了就賣 |
+| `bollinger` | 跌破下軌就買，站上上軌就賣 |
+| `cross_section` | 定期換成最近比較強的幾檔 |
+| `etf_rotation` | 每月換成過去一年較強的 ETF |
+| `dual_momentum` | 先挑最強的；它自己也在漲才持有，否則現金 |
+| `risk_parity` | 波動大的少拿，波動小的多拿 |
+| `core_satellite` | 一開始把資金切開，之後各算各的 |
 
-橫截面：再平衡日用當天已公開的財報和當天以前的收盤排名，等權或波動倒數持有前 N 名。缺了所需的資料，這期不排這檔，不拿中位數去補。
-
-核心衛星：一開始按比例切資金（例如 70/30），之後各算各的，不拉回。核心是買進持有或趨勢停損，衛星可以是技術策略或橫截面。
-
-`backtest run cross_section` 預設四檔美股。`backtest run core_satellite` 預設核心抱著 SPY，衛星在四檔美股上做趨勢停損。
+`backtest run cross_section` 預設四檔美股。`backtest run etf_rotation` 預設五檔 ETF。`backtest run core_satellite` 預設核心抱著 SPY，衛星在四檔美股上做趨勢停損。
 
 ### 第二套帳
 

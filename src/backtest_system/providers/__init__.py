@@ -1,6 +1,8 @@
 """Price provider selection.
 
-``BACKTEST_DATA_PROVIDER`` picks the source (default ``yahoo``).
+``--source`` or ``BACKTEST_DATA_PROVIDER`` picks the source. With neither,
+US names use Yahoo, a Taiwan-only list uses Shioaji when both keys are
+set and FinMind otherwise, and a crypto-only list uses Binance.
 Tiingo, Polygon, and Shioaji raise ``MissingApiKeyError`` when their
 key is unset.
 """
@@ -8,6 +10,8 @@ key is unset.
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Sequence
 
 from backtest_system.providers.base import (
     DataProviderConfigError,
@@ -16,6 +20,8 @@ from backtest_system.providers.base import (
     ProviderError,
 )
 from backtest_system.providers.cache import CachingProvider
+from backtest_system.providers.crypto import CcxtProvider
+from backtest_system.providers.finmind import FinMindProvider
 from backtest_system.providers.polygon import PolygonProvider
 from backtest_system.providers.shioaji import ShioajiProvider
 from backtest_system.providers.tiingo import TiingoProvider
@@ -26,10 +32,35 @@ _FACTORIES: dict[str, type[PriceProvider]] = {
     "tiingo": TiingoProvider,
     "polygon": PolygonProvider,
     "shioaji": ShioajiProvider,
+    "finmind": FinMindProvider,
+    "ccxt": CcxtProvider,
+    "binance": CcxtProvider,
+    "okx": CcxtProvider,
 }
+
+_TAIWAN_ROOTS = {"TX", "TXF", "MTX", "MXF", "TXO", "TX1", "TX2", "TX4", "TX5", "TEO", "TFO"}
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
+
+
+def choose_source(symbols: Sequence[str] | None = None, explicit: str | None = None) -> str:
+    """Name to pass to :func:`get_provider`. Explicit and the env var win."""
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip().lower()
+    env = os.environ.get("BACKTEST_DATA_PROVIDER", "").strip().lower()
+    if env:
+        return env
+    names = [str(symbol).strip() for symbol in (symbols or []) if str(symbol).strip()]
+    if names and all(_looks_crypto(symbol) for symbol in names):
+        return "binance"
+    if names and all(_looks_taiwan(symbol) for symbol in names):
+        key = os.environ.get("SHIOAJI_API_KEY", "").strip()
+        secret = os.environ.get("SHIOAJI_SECRET_KEY", "").strip()
+        if key and secret:
+            return "shioaji"
+        return "finmind"
+    return "yahoo"
 
 
 def get_provider(name: str | None = None) -> PriceProvider:
@@ -43,12 +74,41 @@ def get_provider(name: str | None = None) -> PriceProvider:
             f"Unknown data provider {selected!r}. Expected one of: {known}."
         )
 
-    provider = factory()
+    if key in {"binance", "okx"}:
+        provider = CcxtProvider(key)
+    elif key == "ccxt":
+        provider = CcxtProvider()
+    else:
+        provider = factory()
     if not _cache_enabled():
         return provider
 
     cache_dir = os.environ.get("BACKTEST_DATA_CACHE_DIR", "data_cache")
     return CachingProvider(provider, cache_dir)
+
+
+def _looks_crypto(symbol: str) -> bool:
+    text = symbol.strip().upper()
+    if "/" in text:
+        return True
+    return text.endswith("-USD") or text.endswith("-USDT") or text.endswith("-USDC")
+
+
+def _looks_taiwan(symbol: str) -> bool:
+    text = symbol.strip().upper()
+    if text.endswith(".TW") or text.endswith(".TWO"):
+        return True
+    if re.fullmatch(r"\d{4,6}[A-Z]?", text):
+        return True
+    if text in _TAIWAN_ROOTS or text.startswith("TXO"):
+        return True
+    if re.fullmatch(r"(TXF|MTX|MXF|TX)R[12]", text):
+        return True
+    if re.fullmatch(r"(TXF|MTX|MXF|TX)[A-L]\d", text):
+        return True
+    if re.fullmatch(r"[A-Z]{2,4}\d{3,}[A-L]\d", text):
+        return True
+    return False
 
 
 def _cache_enabled() -> bool:
@@ -67,7 +127,9 @@ def _cache_enabled() -> bool:
 
 __all__ = [
     "CachingProvider",
+    "CcxtProvider",
     "DataProviderConfigError",
+    "FinMindProvider",
     "MissingApiKeyError",
     "PolygonProvider",
     "PriceProvider",
@@ -75,5 +137,6 @@ __all__ = [
     "ShioajiProvider",
     "TiingoProvider",
     "YahooProvider",
+    "choose_source",
     "get_provider",
 ]

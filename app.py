@@ -6,18 +6,14 @@ import pandas as pd
 import streamlit as st
 
 from baselines import infer_benchmark
-from fundamentals import fetch_fundamentals, fetch_fundamentals_pit, reporting_lag_days
-from factor_engine import FACTOR_REGISTRY
 from report import (
     annual_returns_figure,
     monthly_returns_figure,
     returns_histogram,
     rolling_volatility_figure,
-    score_figure,
     signal_figure,
 )
-from screener import apply_factor_score, filter_stocks
-from strategies import canonical_strategy
+from strategies import blurb, canonical_strategy, manages_book
 from runner import ResearchError, RunConfig, run_research
 from walk_forward import WalkForwardError, drawdown_figure
 
@@ -96,11 +92,22 @@ div[data-testid="stAlertContentInfo"] p {
 STRATEGY_LIST = [
     "買進持有 (Buy & Hold)",
     "均線交叉 (MA Cross)",
+    "EMA 交叉",
+    "唐奇安突破",
+    "海龜",
+    "肯特納突破",
+    "布林突破",
+    "時間序列動能",
+    "超級趨勢",
+    "ADX 過濾",
     "RSI 策略",
     "布林通道 (Bollinger Bands)",
     "MACD 策略",
     "趨勢停損 (Trend + Stop)",
-    "橫截面多因子 (Cross-Section)",
+    "橫截面動能",
+    "ETF 輪動",
+    "雙重動能",
+    "風險平價",
     "核心衛星 (Core-Satellite)",
 ]
 
@@ -233,25 +240,9 @@ def render_walk_forward(
     gap_days,
     holdout_months,
     open_holdout,
-    use_live_snapshot,
-    use_screener,
-    pe_max,
-    roe_min,
-    rev_growth_min,
-    mcap_min_b,
-    use_factor_scoring,
-    active_factors,
-    factor_top_n,
-    norm_method_key,
+    provider,
 ):
     """Rolling train / embargo / test. The single full-sample path is not drawn."""
-    if use_live_snapshot:
-        st.warning(
-            "Walk-forward 不使用 Yahoo 今天的快照。"
-            "有開篩選或因子時，每一折改以訓練窗第一天已公開的財報選股。"
-        )
-
-    mcap = mcap_min_b * 1_000_000_000 if use_screener and mcap_min_b else None
     config = RunConfig(
         strategy=strategy_name,
         tickers=list(universe),
@@ -268,22 +259,10 @@ def render_walk_forward(
         gap_days=int(gap_days),
         holdout_months=int(holdout_months),
         open_holdout=bool(open_holdout),
+        provider=provider,
         params=dict(strategy_params),
         cross_section=dict(cross_section_params),
         core_satellite=dict(core_satellite_params),
-        use_screener=bool(use_screener),
-        use_factor_scoring=bool(use_factor_scoring and active_factors),
-        pe_max=pe_max if use_screener and pe_max and pe_max > 0 else None,
-        roe_min=roe_min if use_screener and roe_min is not None and roe_min > -10 else None,
-        rev_growth_min=(
-            rev_growth_min
-            if use_screener and rev_growth_min is not None and rev_growth_min > -10
-            else None
-        ),
-        mcap_min=mcap,
-        active_factors=dict(active_factors) if use_factor_scoring else {},
-        factor_top_n=int(factor_top_n) if use_factor_scoring else None,
-        norm_method=norm_method_key,
     )
     try:
         with st.spinner("下載報價，準備 walk-forward…"):
@@ -301,9 +280,9 @@ def render_walk_forward(
     st.markdown(f"### Walk-forward　｜　{strategy_name}")
     research_end = result.holdout_start or pd.Timestamp(end_date)
     if canonical_strategy(strategy_name) == "cross_section":
-        selection_note = "橫截面在測試窗的再平衡日自己排名，不用訓練窗第一天的名單。"
+        selection_note = "橫截面在測試窗的再平衡日自己排名。"
     else:
-        selection_note = "選股日是訓練窗的第一天。"
+        selection_note = "每一折用訓練窗選參數，測試窗才看結果。"
     st.caption(
         f"研究區間 {pd.Timestamp(start_date):%Y-%m-%d} 到 {research_end:%Y-%m-%d}（不含結束）。"
         f"每一折是訓練 {int(train_months)} 個月、禁運 {int(gap_days)} 個日曆日、測試 {int(test_months)} 個月。"
@@ -393,6 +372,14 @@ with st.sidebar:
     st.markdown("## 回測設定")
     st.markdown("---")
 
+    st.markdown("### 價格來源")
+    source_choice = st.selectbox(
+        "來源",
+        ["自動", "yahoo", "finmind", "shioaji", "binance", "okx", "tiingo", "polygon"],
+        help="自動：美股用 Yahoo，台股有永豐金鑰用 Shioaji，否則 FinMind，加密貨幣用 Binance。",
+    )
+    provider_choice = None if source_choice == "自動" else source_choice
+
     st.markdown("### 標的")
     universe_str = st.text_area(
         "代碼，逗號分開",
@@ -405,57 +392,6 @@ with st.sidebar:
         value="SPY",
         help="買進持有這檔，畫在淨值旁邊。留空則台股用 0050.TW，其餘用 SPY。",
     )
-
-    st.markdown("### 基本面條件")
-    st.caption(
-        "歷史回測用起始日當時已公開的財報，不用今天的快照。"
-        "免費的 Yahoo 季報大約只有近幾季，更早的 ROE、營收成長常常是空值。"
-    )
-    use_live_snapshot = st.checkbox(
-        "改用 Yahoo 今天的快照（有前視）",
-        value=False,
-        help="勾選後篩選用的是現在的 PE、ROE。回測當天還看不到這些數字，不能當成歷史結果。",
-    )
-    use_screener = st.checkbox("啟用基本面篩選", value=True)
-    if use_screener:
-        pe_max = st.number_input("PE (本益比) <", value=50.0)
-        roe_min = st.number_input("ROE (股東權益報酬率) > (%)", value=15.0) / 100.0
-        rev_growth_min = st.number_input("營收成長率 > (%)", value=10.0) / 100.0
-        mcap_min_b = st.number_input("市值最小值 (Billion USD)", value=10.0)
-    else:
-        pe_max = roe_min = rev_growth_min = mcap_min_b = None
-
-    # ── Factor Scoring System ──────────────────────────────
-    st.markdown("### 因子評分")
-    use_factor_scoring = st.checkbox("啟用因子評分（選出 Top N 股票）", value=False)
-    if use_factor_scoring:
-        with st.expander("選擇因子與權重", expanded=True):
-            active_factors = {}
-            for key, meta in FACTOR_REGISTRY.items():
-                col_a, col_b = st.columns([1, 2])
-                with col_a:
-                    enabled = st.checkbox(meta["label"], value=(key in {"roe", "pe"}), key=f"factor_{key}")
-                with col_b:
-                    w = st.slider(
-                        "權重",
-                        min_value=0.0, max_value=3.0, value=1.0, step=0.1,
-                        key=f"weight_{key}",
-                        disabled=not enabled,
-                        label_visibility="collapsed",
-                    )
-                if enabled:
-                    active_factors[key] = w
-
-        col_n, col_m = st.columns(2)
-        with col_n:
-            factor_top_n = st.number_input("挑選前 N 名", min_value=1, max_value=len(universe_list), value=min(5, len(universe_list)))
-        with col_m:
-            norm_method = st.radio("標準化方式", ["Z-Score", "百分位排名"], horizontal=True)
-        norm_method_key = "zscore" if norm_method == "Z-Score" else "rank"
-    else:
-        active_factors = {}
-        factor_top_n = len(universe_list)
-        norm_method_key = "zscore"
 
     st.markdown("### 回測期間")
     col_a, col_b = st.columns(2)
@@ -501,6 +437,7 @@ with st.sidebar:
 
     st.markdown("### 交易策略")
     strategy_name = st.selectbox("選擇策略", STRATEGY_LIST)
+    st.caption(blurb(canonical_strategy(strategy_name)))
     strategy_params = {}
     cross_section_params = {}
     core_satellite_params = {}
@@ -552,7 +489,7 @@ with st.sidebar:
             "stop_pct": float(stop_pct),
         }
         st.caption("收盤跌破停損或跌回均線下才出場。判斷在收盤，成交在下一根開盤，不是盤中觸價。")
-    elif strategy_name == "橫截面多因子 (Cross-Section)":
+    elif strategy_name == "橫截面動能":
         xs_top_n = st.slider("持有前 N 名", 1, max(len(universe_list), 1), min(3, len(universe_list)))
         xs_weight = st.radio("權重", ["等權", "波動倒數"], horizontal=True)
         xs_months = st.slider("每隔幾個月的月末再平衡", 1, 6, 1)
@@ -563,20 +500,14 @@ with st.sidebar:
             "momentum_lookback": 252,
             "momentum_skip": 21,
             "vol_lookback": 63,
-            "momentum_weight": 0.5,
-            "value_weight": 0.5,
         }
-        st.caption(
-            "每個再平衡日只用當天已公開的財報和當天以前的收盤。"
-            "缺 PE 或動能的標的這期不排。權重在收盤決定，下一根開盤才調。"
-            "波動倒數不是優化器。"
-        )
+        st.caption("用再平衡日以前的漲幅排名。漲幅算不出來的這期不排。波動倒數不是優化器。")
     elif strategy_name == "核心衛星 (Core-Satellite)":
         core_weight = st.slider("核心權重", 0.50, 0.90, 0.70, step=0.05)
         core_choice = st.selectbox("核心", ["買進持有", "慢速趨勢停損"])
         satellite_choice = st.selectbox(
             "衛星",
-            ["趨勢停損", "均線交叉", "RSI", "布林通道", "MACD", "橫截面多因子"],
+            ["趨勢停損", "均線交叉", "RSI", "布林通道", "MACD", "橫截面動能"],
         )
         core_symbol = st.text_input("核心代碼（空白＝跟衛星同一池）", value="SPY")
         core_key = "buy_and_hold" if core_choice == "買進持有" else "trend_stop"
@@ -586,7 +517,7 @@ with st.sidebar:
             "RSI": "rsi",
             "布林通道": "bollinger",
             "MACD": "macd",
-            "橫截面多因子": "cross_section",
+            "橫截面動能": "cross_section",
         }[satellite_choice]
         if satellite_key == "trend_stop":
             satellite_params = {"trend_window": 80, "stop_mode": "percent", "stop_pct": 0.08}
@@ -597,8 +528,6 @@ with st.sidebar:
                 "rebalance_months": 1,
                 "momentum_lookback": 252,
                 "momentum_skip": 21,
-                "momentum_weight": 0.5,
-                "value_weight": 0.5,
             }
         elif satellite_key == "ma_cross":
             satellite_params = {"short_window": 20, "long_window": 60, "ma_type": "SMA"}
@@ -668,7 +597,6 @@ with st.sidebar:
             open_holdout = False
         st.caption(
             "有參數的策略在內建小格點上選，買進持有不搜尋。上面的單一參數只用於一般回測。"
-            "選股日是每一折訓練窗的第一天，用當時已公開的財報，不用今天的快照。"
             "同一折的訓練、禁運、測試不重疊；測試窗首尾相接。"
             "格點多於一組時，樣本外淨值會附上 Deflated Sharpe，訓練窗的 p 值做 Holm。"
         )
@@ -752,16 +680,7 @@ if use_walk_forward:
         gap_days=gap_days,
         holdout_months=holdout_months,
         open_holdout=open_holdout,
-        use_live_snapshot=use_live_snapshot,
-        use_screener=use_screener,
-        pe_max=pe_max,
-        roe_min=roe_min,
-        rev_growth_min=rev_growth_min,
-        mcap_min_b=mcap_min_b,
-        use_factor_scoring=use_factor_scoring,
-        active_factors=active_factors,
-        factor_top_n=factor_top_n,
-        norm_method_key=norm_method_key,
+        provider=provider_choice,
     )
     st.stop()
 
@@ -769,98 +688,9 @@ if use_walk_forward:
 # 執行與回測邏輯
 # ──────────────────────────────────────────────
 filtered_symbols = universe_list
-strategy_key = canonical_strategy(strategy_name)
-satellite_key = str(core_satellite_params.get("satellite") or "")
-owns_cross_section = strategy_key == "cross_section" or (
-    strategy_key == "core_satellite" and satellite_key == "cross_section"
-)
-needs_fundamentals = (not owns_cross_section) and (
-    use_screener or (use_factor_scoring and bool(active_factors))
-)
-if owns_cross_section and (use_screener or use_factor_scoring or use_live_snapshot):
-    st.caption(
-        "橫截面排名用每次再平衡日已公開的財報，側邊欄的一次性篩選和今天的快照這次不套用。"
-    )
-
-# Step 1: Hard-threshold fundamental filter.
-# Historical runs use statements knowable on the start date. The live
-# snapshot is opt-in and labeled as today's numbers.
-if needs_fundamentals:
-    if use_live_snapshot:
-        st.warning(
-            "基本面用的是 Yahoo 今天的快照，不是回測起始日看得到的數字。"
-            "這樣選出來的股票含有前視，不能當成歷史結果。"
-        )
-        with st.spinner("正在取得 Yahoo 今日基本面快照..."):
-            df_fun = fetch_fundamentals(universe_list)
-    else:
-        lag_days = reporting_lag_days()
-        st.caption(
-            f"基本面對齊 {start_date:%Y-%m-%d}：只用這天以前已公開的財報。"
-            f"沒有法說日或申報日時，假設會計期間結束後 {lag_days} 天才看得到。"
-            "動能與波動率也只算到這一天的收盤。"
-        )
-        with st.spinner("正在依回測起始日整理當時可知的基本面..."):
-            df_fun = fetch_fundamentals_pit(universe_list, start_date, lag_days=lag_days)
-
-    if use_screener:
-        mcap_real = mcap_min_b * 1_000_000_000 if mcap_min_b else None
-        pe_val = pe_max if pe_max > 0 else None
-
-        filtered_df = filter_stocks(
-            df_fun,
-            pe_max=pe_val,
-            roe_min=roe_min if roe_min > -10 else None,
-            rev_growth_min=rev_growth_min if rev_growth_min > -10 else None,
-            mcap_min=mcap_real,
-        )
-        filtered_symbols = filtered_df["symbol"].tolist()
-
-        st.markdown("### 篩選結果")
-        st.dataframe(filtered_df, use_container_width=True)
-else:
-    df_fun = None
-
 if not filtered_symbols:
-    if use_screener and not use_live_snapshot:
-        st.error(
-            "沒有股票通過基本面篩選。較早的日期若還沒有已公開的財報，相關欄位會是空值並被剔除。"
-            "可以放寬條件，或改勾今天的快照（那不是歷史結果）。"
-        )
-    else:
-        st.error("沒有股票通過基本面篩選，請放寬條件。")
+    st.error("請至少填一個代碼。")
     st.stop()
-
-# Factor scoring re-ranks the filtered universe and keeps the top N.
-# A cross-section book ranks itself on each rebalance, so this one-shot
-# score is not applied on top of it.
-if (not owns_cross_section) and use_factor_scoring and active_factors:
-    with st.spinner("正在計算因子分數並排名..."):
-        # Only score stocks that survived the hard filter
-        df_fun_filtered = df_fun[df_fun["symbol"].isin(filtered_symbols)]
-        ranked_df = apply_factor_score(
-            df_fundamentals=df_fun_filtered,
-            as_of=start_date,
-            active_factors=active_factors,
-            top_n=int(factor_top_n),
-            method=norm_method_key,
-        )
-        filtered_symbols = ranked_df["symbol"].tolist()
-
-        # ── Visualisation: Factor Distribution ─────────────────
-        st.markdown("### 因子排名")
-        fig_score = score_figure(ranked_df["symbol"], ranked_df["Composite_Score"], title="綜合分數")
-        st.plotly_chart(fig_score, use_container_width=True)
-
-        # Detail table — show factor z-scores
-        display_cols = ["symbol", "Composite_Score"] + [
-            c for c in ranked_df.columns if c.startswith("z_")
-        ]
-        st.dataframe(
-            ranked_df[[c for c in display_cols if c in ranked_df.columns]],
-            use_container_width=True,
-            hide_index=True,
-        )
 
 run_config = RunConfig(
     strategy=strategy_name,
@@ -872,6 +702,7 @@ run_config = RunConfig(
     commission=float(commission),
     slippage=float(slippage),
     risk_free_rate=float(risk_free_rate),
+    provider=provider_choice,
     walk_forward=False,
     params=dict(strategy_params),
     cross_section=dict(cross_section_params),
@@ -902,8 +733,7 @@ data = research.chart_prices if research.chart_prices is not None else pd.DataFr
 if research.holdings is not None and not research.holdings.empty:
     st.markdown("#### 再平衡當日可知的排名")
     st.caption(
-        "as_of 是決定權重的收盤日。動能只用該日以前的收盤；PE 來自 point-in-time，不是今天的 Yahoo 快照。"
-        "成交在下一根開盤。"
+        "as_of 是決定權重的收盤日。排名只用該日或之前的收盤。成交在下一根開盤。"
     )
     st.dataframe(research.holdings, use_container_width=True, hide_index=True)
 
@@ -912,10 +742,9 @@ if research.holdings is not None and not research.holdings.empty:
 # ──────────────────────────────────────────────
 h1, h2 = st.columns([4, 1])
 with h1:
-    if strategy_key == "cross_section":
-        book_title = f"橫截面　｜　{strategy_name}"
-    elif strategy_key == "core_satellite":
-        book_title = f"核心衛星　｜　{strategy_name}"
+    strategy_key = canonical_strategy(strategy_name)
+    if manages_book(strategy_key):
+        book_title = strategy_name
     else:
         book_title = f"等權重投資組合 ({len(filtered_symbols)} 檔)　｜　{strategy_name}"
     st.markdown(f"### {book_title}")
@@ -1095,12 +924,8 @@ with tab4:
         td = td[columns]
         td.columns = headers
 
-        def highlight_action(row):
-            color = "#e7f2eb" if row["動作"] == "BUY" else "#f6e8e6"
-            return [f"background-color: {color}"] * len(row)
-
         st.dataframe(
-            td.style.apply(highlight_action, axis=1),
+            td,
             use_container_width=True,
             hide_index=True,
             height=300,

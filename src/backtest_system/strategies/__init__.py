@@ -15,12 +15,13 @@ import numpy as np
 import pandas as pd
 
 
-class BaseStrategy:
-    # True when the strategy sizes a book itself instead of emitting 0/1.
-    manages_book = False
-
-    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
-        raise NotImplementedError
+from backtest_system.strategies.base import BaseStrategy, wilder_atr
+from backtest_system.strategies.library import (
+    PARAMS as _EXTRA_PARAMS,
+    blurb,
+    build as _build_extra,
+    default_universe,
+)
 
 
 class BuyAndHold(BaseStrategy):
@@ -156,19 +157,6 @@ def _moving_average(close: pd.Series, window: int, ma_type: str) -> pd.Series:
     return close.rolling(window).mean()
 
 
-def wilder_atr(data: pd.DataFrame, period: int) -> pd.Series:
-    """Wilder ATR. Missing High/Low falls back to the close, so the range is the gap."""
-    close = data["Close"].astype(float)
-    high = data["High"].astype(float) if "High" in data.columns else close
-    low = data["Low"].astype(float) if "Low" in data.columns else close
-    prev = close.shift(1)
-    true_range = pd.concat(
-        [(high - low), (high - prev).abs(), (low - prev).abs()],
-        axis=1,
-    ).max(axis=1)
-    return true_range.ewm(alpha=1.0 / period, adjust=False).mean()
-
-
 class TrendStop(BaseStrategy):
     """順勢持有，停損把虧損的單砍掉。
 
@@ -238,7 +226,6 @@ class TrendStop(BaseStrategy):
 
 def rank_cross_section(
     prices: Mapping[str, pd.DataFrame],
-    fundamentals: pd.DataFrame,
     as_of,
     *,
     top_n: int = 3,
@@ -246,79 +233,43 @@ def rank_cross_section(
     momentum_lookback: int = 252,
     momentum_skip: int = 21,
     vol_lookback: int = 63,
-    momentum_weight: float = 0.5,
-    value_weight: float = 0.5,
 ) -> pd.DataFrame:
-    """Rank a small universe with what is knowable on ``as_of``.
+    """Rank by price momentum knowable on ``as_of``.
 
-    Momentum uses closes on or before ``as_of`` only: the close
-    ``momentum_skip`` sessions back, over the ``momentum_lookback`` sessions
-    before that. Earnings yield is ``1 / PE`` from the fundamentals frame
-    the caller passes in. That frame is the point-in-time panel. This
-    function does not fetch Yahoo's live snapshot, and it does not fill a
-    missing PE with the cross-sectional median.
-
-    A name that lacks a required leg is left out. ``top_n`` of the rest are
-    weighted equally, or by inverse annualised volatility when ``weighting``
-    is ``"risk"``. Inverse vol is a budget, not an optimiser: no covariance,
-    no leverage, and the selected weights sum to 1. If any selected name has
-    no usable volatility, that date falls back to equal weight.
+    Momentum uses closes on or before ``as_of`` only. A name without that
+    return is left out. ``top_n`` of the rest are weighted equally, or by
+    inverse volatility when ``weighting`` is ``"risk"``. Inverse vol is a
+    budget, not an optimiser. If a selected name has no usable volatility,
+    that date falls back to equal weight.
     """
     top_n = _as_int("top_n", top_n, 1)
     lookback = _as_int("momentum_lookback", momentum_lookback, 1)
     skip = _as_int("momentum_skip", momentum_skip, 0)
     vol_window = _as_int("vol_lookback", vol_lookback, 1)
     method = _weighting(weighting)
-    mom_w = _non_negative("momentum_weight", momentum_weight)
-    val_w = _non_negative("value_weight", value_weight)
-    if mom_w + val_w <= 0:
-        raise ValueError("momentum_weight and value_weight cannot both be 0")
 
     as_of_day = _day(as_of)
-    pe_by_symbol = _pe_table(fundamentals)
     rows: list[dict] = []
     for symbol in list(prices):
         close = _closes_through(prices.get(symbol), as_of_day)
         momentum = _momentum(close, lookback, skip)
-        pe = pe_by_symbol.get(str(symbol), math.nan)
-        earnings_yield = (1.0 / pe) if _positive_number(pe) else math.nan
-        volatility = _annual_vol(close, vol_window)
-        if mom_w > 0 and not math.isfinite(momentum):
-            continue
-        if val_w > 0 and not math.isfinite(earnings_yield):
+        if not math.isfinite(momentum):
             continue
         rows.append(
             {
                 "symbol": str(symbol),
                 "as_of": as_of_day,
                 "momentum": momentum,
-                "pe": pe,
-                "earnings_yield": earnings_yield,
-                "volatility": volatility,
+                "volatility": _annual_vol(close, vol_window),
             }
         )
 
-    columns = [
-        "symbol",
-        "as_of",
-        "momentum",
-        "pe",
-        "earnings_yield",
-        "volatility",
-        "score",
-        "weight",
-        "weighting",
-    ]
+    columns = ["symbol", "as_of", "momentum", "volatility", "score", "weight", "weighting"]
     if not rows:
         return pd.DataFrame(columns=columns)
 
     frame = pd.DataFrame(rows)
-    score = pd.Series(0.0, index=frame.index, dtype=float)
-    if mom_w > 0:
-        score = score + _zscore(frame["momentum"]) * mom_w
-    if val_w > 0:
-        score = score + _zscore(frame["earnings_yield"]) * val_w
-    frame["score"] = score / (mom_w + val_w)
+    frame["score"] = _zscore(frame["momentum"])
     frame = frame.sort_values(["score", "symbol"], ascending=[False, True])
     selected = frame.head(min(top_n, len(frame))).copy()
     vol_ok = bool(selected["volatility"].map(_positive_number).all())
@@ -334,10 +285,9 @@ def rank_cross_section(
 
 
 class CrossSection(BaseStrategy):
-    """再平衡日用當時可知的動能與本益比排名，持有前 N 名。
+    """再平衡日用當天以前的漲幅排名，持有前 N 名。
 
-    權重在再平衡日收盤決定，下一根開盤才調倉。兩次再平衡之間讓部位隨價格
-    漂，不每日拉回。沒有另外傳載入函式時，基本面走 ``fetch_fundamentals_pit``。
+    權重在再平衡日收盤決定，下一根開盤才調倉。兩次再平衡之間讓部位隨價格漂。
     """
 
     manages_book = True
@@ -350,9 +300,6 @@ class CrossSection(BaseStrategy):
         momentum_lookback: int = 252,
         momentum_skip: int = 21,
         vol_lookback: int = 63,
-        momentum_weight: float = 0.5,
-        value_weight: float = 0.5,
-        fundamentals_loader=None,
     ):
         self.top_n = _as_int("top_n", top_n, 1)
         self.weighting = _weighting(weighting)
@@ -360,11 +307,6 @@ class CrossSection(BaseStrategy):
         self.momentum_lookback = _as_int("momentum_lookback", momentum_lookback, 1)
         self.momentum_skip = _as_int("momentum_skip", momentum_skip, 0)
         self.vol_lookback = _as_int("vol_lookback", vol_lookback, 1)
-        self.momentum_weight = _non_negative("momentum_weight", momentum_weight)
-        self.value_weight = _non_negative("value_weight", value_weight)
-        if self.momentum_weight + self.value_weight <= 0:
-            raise ValueError("momentum_weight and value_weight cannot both be 0")
-        self.fundamentals_loader = fundamentals_loader
 
     def generate_signals(self, data: pd.DataFrame) -> pd.Series:
         raise ValueError(
@@ -377,7 +319,6 @@ class CrossSection(BaseStrategy):
         start_day = _day(start)
         end_day = _day(end)
         names = [str(symbol) for symbol in symbols]
-        loader = self.fundamentals_loader or _default_pit_loader
         calendar = _union_index(prices, names)
         decisions = [
             stamp
@@ -389,28 +330,22 @@ class CrossSection(BaseStrategy):
         holdings: list[pd.DataFrame] = []
         weight_rows: list[dict] = []
         notes = [
-            "排名只用再平衡日當天或之前的收盤，以及呼叫端給的 point-in-time 財報。"
-            "缺了所需因子的標的這期不排。權重在收盤決定，下一根開盤成交。"
+            "排名只用再平衡日當天或之前的收盤。"
+            "漲幅算不出來的標的這期不排。權重在收盤決定，下一根開盤成交。"
         ]
         for as_of in decisions:
-            fundamentals = loader(names, as_of)
             ranked = rank_cross_section(
                 prices,
-                fundamentals,
                 as_of,
                 top_n=self.top_n,
                 weighting=self.weighting,
                 momentum_lookback=self.momentum_lookback,
                 momentum_skip=self.momentum_skip,
                 vol_lookback=self.vol_lookback,
-                momentum_weight=self.momentum_weight,
-                value_weight=self.value_weight,
             )
             target = {symbol: 0.0 for symbol in names}
             if ranked.empty:
-                notes.append(
-                    f"{as_of.date().isoformat()} 沒有同時具備所需因子的標的，目標權重為 0。"
-                )
+                notes.append(f"{as_of.date().isoformat()} 沒有算得出漲幅的標的，目標權重為 0。")
             else:
                 holdings.append(ranked)
                 for row in ranked.itertuples(index=False):
@@ -457,7 +392,6 @@ class CoreSatellite(BaseStrategy):
         core_params: Mapping | None = None,
         satellite_params: Mapping | None = None,
         core_symbol: str | None = None,
-        fundamentals_loader=None,
     ):
         self.core_weight = _unit_weight("core_weight", core_weight)
         self.satellite_weight = _unit_weight("satellite_weight", satellite_weight)
@@ -473,7 +407,6 @@ class CoreSatellite(BaseStrategy):
         self.satellite_params = dict(satellite_params or {})
         symbol = "" if core_symbol is None else str(core_symbol).strip().upper()
         self.core_symbol = symbol or None
-        self.fundamentals_loader = fundamentals_loader
 
     def generate_signals(self, data: pd.DataFrame) -> pd.Series:
         raise ValueError("core_satellite funds two sleeves; it has no single 0/1 signal")
@@ -491,11 +424,7 @@ class CoreSatellite(BaseStrategy):
             "backtester_kwargs": kwargs.get("backtester_kwargs"),
         }
         core = build_strategy(self.core, self.core_params)
-        satellite = build_strategy(
-            self.satellite,
-            self.satellite_params,
-            fundamentals_loader=self.fundamentals_loader,
-        )
+        satellite = build_strategy(self.satellite, self.satellite_params)
         core_book = run_sleeve(
             core,
             prices,
@@ -549,6 +478,40 @@ _STRATEGY_KEYS = {
     "cross-section": "cross_section",
     "cross section": "cross_section",
     "橫截面多因子 (cross-section)": "cross_section",
+    "橫截面動能": "cross_section",
+    "dual_ma": "ma_cross",
+    "dual ma": "ma_cross",
+    "雙均線": "ma_cross",
+    "ema_cross": "ema_cross",
+    "ema crossover": "ema_cross",
+    "ema 交叉": "ema_cross",
+    "donchian": "donchian",
+    "donchian breakout": "donchian",
+    "唐奇安突破": "donchian",
+    "turtle": "turtle",
+    "海龜": "turtle",
+    "keltner": "keltner",
+    "keltner breakout": "keltner",
+    "肯特納突破": "keltner",
+    "bollinger_breakout": "bollinger_breakout",
+    "布林突破": "bollinger_breakout",
+    "tsmom": "tsmom",
+    "time series momentum": "tsmom",
+    "時間序列動能": "tsmom",
+    "etf_rotation": "etf_rotation",
+    "etf rotation": "etf_rotation",
+    "etf 輪動": "etf_rotation",
+    "dual_momentum": "dual_momentum",
+    "dual momentum": "dual_momentum",
+    "雙重動能": "dual_momentum",
+    "supertrend": "supertrend",
+    "超級趨勢": "supertrend",
+    "adx": "adx",
+    "adx 過濾": "adx",
+    "risk_parity": "risk_parity",
+    "risk parity": "risk_parity",
+    "inverse_vol": "risk_parity",
+    "風險平價": "risk_parity",
     "core_satellite": "core_satellite",
     "core-satellite": "core_satellite",
     "core satellite": "core_satellite",
@@ -569,8 +532,6 @@ _PARAM_FIELDS = {
         "momentum_lookback",
         "momentum_skip",
         "vol_lookback",
-        "momentum_weight",
-        "value_weight",
     },
     "core_satellite": {
         "core_weight",
@@ -582,6 +543,18 @@ _PARAM_FIELDS = {
         "core_symbol",
     },
 }
+_PARAM_FIELDS.update(_EXTRA_PARAMS)
+_BOOK_KEYS = frozenset(
+    {
+        "cross_section",
+        "core_satellite",
+        "turtle",
+        "tsmom",
+        "etf_rotation",
+        "dual_momentum",
+        "risk_parity",
+    }
+)
 
 
 def canonical_strategy(name: str) -> str:
@@ -592,19 +565,19 @@ def canonical_strategy(name: str) -> str:
     return _STRATEGY_KEYS[key]
 
 
-def build_strategy(
-    name: str,
-    params: Mapping | None = None,
-    *,
-    fundamentals_loader=None,
-) -> BaseStrategy:
+def manages_book(name: str) -> bool:
+    return canonical_strategy(name) in _BOOK_KEYS
+
+
+def build_strategy(name: str, params: Mapping | None = None) -> BaseStrategy:
     """Build a strategy. Unknown parameter names are rejected."""
     key = canonical_strategy(name)
     raw = dict(params or {})
-    raw.pop("fundamentals_loader", None)
     unknown = sorted(set(raw) - _PARAM_FIELDS[key])
     if unknown:
         raise ValueError(f"unknown parameters for {key}: {', '.join(unknown)}")
+    if key in _EXTRA_PARAMS:
+        return _build_extra(key, raw)
     if key == "buy_and_hold":
         return BuyAndHold()
     if key == "ma_cross":
@@ -647,9 +620,6 @@ def build_strategy(
             momentum_lookback=int(raw.get("momentum_lookback", 252)),
             momentum_skip=int(raw.get("momentum_skip", 21)),
             vol_lookback=int(raw.get("vol_lookback", 63)),
-            momentum_weight=float(raw.get("momentum_weight", 0.5)),
-            value_weight=float(raw.get("value_weight", 0.5)),
-            fundamentals_loader=fundamentals_loader,
         )
     return CoreSatellite(
         core_weight=float(raw.get("core_weight", 0.70)),
@@ -659,14 +629,7 @@ def build_strategy(
         core_params=raw.get("core_params"),
         satellite_params=raw.get("satellite_params"),
         core_symbol=raw.get("core_symbol"),
-        fundamentals_loader=fundamentals_loader,
     )
-
-
-def _default_pit_loader(symbols: Sequence[str], as_of):
-    from backtest_system.fundamentals.pit import fetch_fundamentals_pit
-
-    return fetch_fundamentals_pit(list(symbols), as_of)
 
 
 def _closes_through(frame: pd.DataFrame | None, as_of: pd.Timestamp) -> pd.Series:
@@ -701,25 +664,6 @@ def _annual_vol(close: pd.Series, window: int) -> float:
     if not math.isfinite(vol) or vol <= 0:
         return math.nan
     return vol
-
-
-def _pe_table(fundamentals: pd.DataFrame | None) -> dict[str, float]:
-    if fundamentals is None or len(fundamentals) == 0 or "symbol" not in fundamentals.columns:
-        return {}
-    frame = fundamentals.copy()
-    if "PE" not in frame.columns:
-        frame["PE"] = math.nan
-    out: dict[str, float] = {}
-    for row in frame.itertuples(index=False):
-        symbol = getattr(row, "symbol", None)
-        if symbol is None:
-            continue
-        try:
-            pe = float(getattr(row, "PE"))
-        except (TypeError, ValueError):
-            pe = math.nan
-        out[str(symbol)] = pe
-    return out
 
 
 def _zscore(series: pd.Series) -> pd.Series:

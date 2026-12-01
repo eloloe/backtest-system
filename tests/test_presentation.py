@@ -95,6 +95,8 @@ def test_report_page_has_the_curves_and_the_chart_file_keeps_the_title(tmp_path,
     assert "\\u6de8\\u503c" in equity_html
     page = written["report_html"].read_text(encoding="utf-8")
     assert "回測報告" in page
+    assert "資料來源" in page
+    assert "呼叫端提供" in page
     assert "均線交叉" in page
     assert "月報酬" in page
     assert "prefers-color-scheme: dark" in page

@@ -44,13 +44,43 @@ from backtest_system.strategies import canonical_strategy
 _LABELS = {
     "buy_and_hold": "買進持有",
     "ma_cross": "均線交叉",
+    "ema_cross": "EMA 交叉",
+    "donchian": "唐奇安突破",
+    "turtle": "海龜",
+    "keltner": "肯特納突破",
+    "bollinger_breakout": "布林突破",
+    "tsmom": "時間序列動能",
     "rsi": "RSI",
     "bollinger": "布林通道",
     "macd": "MACD",
     "trend_stop": "趨勢停損",
-    "cross_section": "橫截面",
+    "cross_section": "橫截面動能",
+    "etf_rotation": "ETF 輪動",
+    "dual_momentum": "雙重動能",
+    "supertrend": "超級趨勢",
+    "adx": "ADX 過濾",
+    "risk_parity": "風險平價",
     "core_satellite": "核心衛星",
 }
+
+_SOURCE_LABELS = {
+    "yahoo": "Yahoo",
+    "finmind": "FinMind",
+    "shioaji": "永豐 Shioaji",
+    "ccxt": "ccxt",
+    "binance": "Binance",
+    "okx": "OKX",
+    "tiingo": "Tiingo",
+    "polygon": "Polygon",
+    "provided": "呼叫端提供",
+}
+
+
+def source_label(name: str | None) -> str:
+    key = str(name or "").strip().lower()
+    if not key:
+        return "未記錄"
+    return _SOURCE_LABELS.get(key, key)
 
 
 def strategy_label(name: str) -> str:
@@ -326,6 +356,7 @@ def write_report(result, output_dir) -> dict[str, Path]:
         "end": result.config.end,
         "walk_forward": result.config.walk_forward,
         "benchmark": result.config.benchmark,
+        "source": getattr(result, "source", "") or result.config.provider or "",
         "metrics": result.metrics_display,
         "metrics_raw": _jsonable(result.metrics),
         "comparison": _jsonable(getattr(result, "comparison", {}) or {}),
@@ -403,6 +434,7 @@ def render_report(result) -> str:
         f"{html.escape(symbols)}"
         f" · {html.escape(str(result.config.start))} 到 {html.escape(str(result.config.end))}（不含結束日）"
         f" · 起始資金 {capital}"
+        f" · 資料來源 {html.escape(source_label(getattr(result, 'source', '') or result.config.provider))}"
     )
     parts = [
         "<main>",

@@ -37,10 +37,8 @@ from backtest_system.research.report import (
 from backtest_system.research.theme import BENCHMARK as _BENCH_COLOR
 from backtest_system.strategies import build_strategy, canonical_strategy
 from backtest_system.research.walk_forward import (
-    default_param_grid,
     drawdown_figure,
     equity_figure,
-    pit_screen,
     run_walk_forward,
 )
 
@@ -73,6 +71,7 @@ _TOP_LEVEL = {
     "risk_free_rate",
     "market",
     "provider",
+    "source",
     "output_dir",
     "walk_forward",
     "train_months",
@@ -121,15 +120,6 @@ class RunConfig:
     params: dict = field(default_factory=dict)
     cross_section: dict = field(default_factory=dict)
     core_satellite: dict = field(default_factory=dict)
-    use_screener: bool = False
-    use_factor_scoring: bool = False
-    pe_max: float | None = None
-    roe_min: float | None = None
-    rev_growth_min: float | None = None
-    mcap_min: float | None = None
-    active_factors: dict = field(default_factory=dict)
-    factor_top_n: int | None = None
-    norm_method: str = "zscore"
     cross_check: str | None = None
 
 
@@ -159,6 +149,7 @@ class ResearchResult:
     prices: dict | None = None
     crosscheck: dict | None = None
     crosscheck_equity: pd.Series | None = None
+    source: str = ""
 
 
 def load_run_config(path, overrides: Mapping | None = None) -> RunConfig:
@@ -198,16 +189,14 @@ def load_run_config(path, overrides: Mapping | None = None) -> RunConfig:
             benchmark_text = None
         else:
             benchmark_text = str(benchmark).strip().upper()
-    provider = data.get("provider")
+    provider = data.get("source", data.get("provider"))
     provider_text = None if provider is None or str(provider).strip() == "" else str(provider).strip().lower()
 
     params = _mapping(data.get("params") or {}, "params")
     cross_section = _mapping(data.get("cross_section") or {}, "cross_section")
     core_satellite = _mapping(data.get("core_satellite") or {}, "core_satellite")
-    screen = _mapping(data.get("screen") or {}, "screen")
-    factors = _mapping(screen.get("factors") or screen.get("active_factors") or {}, "screen.factors")
-    threshold_keys = ("pe_max", "roe_min", "rev_growth_min", "mcap_min")
-    use_screener = any(screen.get(key) is not None for key in threshold_keys)
+    if "screen" in data:
+        raise ConfigError("screen 已移除。策略只用價格，不再讀財報。")
 
     capital = data.get("initial_capital", data.get("capital", 100_000.0))
     return RunConfig(
@@ -237,15 +226,6 @@ def load_run_config(path, overrides: Mapping | None = None) -> RunConfig:
         params=params,
         cross_section=cross_section,
         core_satellite=core_satellite,
-        use_screener=use_screener,
-        use_factor_scoring=bool(factors),
-        pe_max=_optional_number(screen.get("pe_max")),
-        roe_min=_optional_number(screen.get("roe_min")),
-        rev_growth_min=_optional_number(screen.get("rev_growth_min")),
-        mcap_min=_optional_number(screen.get("mcap_min")),
-        active_factors={str(name): float(weight) for name, weight in factors.items()},
-        factor_top_n=None if screen.get("top_n") is None else int(screen.get("top_n")),
-        norm_method=str(screen.get("method") or "zscore"),
         cross_check=_cross_check_name(data.get("cross_check")),
     )
 
@@ -255,7 +235,6 @@ def run_research(
     *,
     prices: Mapping[str, pd.DataFrame] | None = None,
     benchmark_close: pd.Series | None = None,
-    fundamentals_loader=None,
 ) -> ResearchResult:
     """Run the same path the buttons use. Pass ``prices`` in tests to stay offline."""
     key = canonical_strategy(config.strategy)
@@ -273,16 +252,17 @@ def run_research(
 
     notes: list[str] = []
     injected = prices is not None
+    source = _source_name(config, fetch_symbols, injected)
     if prices is None:
         _apply_provider(config.provider)
         fetch_start = _prefetch_start(config, key)
-        prices = _fetch_prices(fetch_symbols, fetch_start, config.end)
+        prices = _fetch_prices(fetch_symbols, fetch_start, config.end, source)
         if config.benchmark and benchmark_close is None:
             held = prices.get(config.benchmark)
             if held is not None and not held.empty and "Close" in held.columns:
                 benchmark_close = held["Close"]
             else:
-                benchmark_close = _fetch_close(config.benchmark, fetch_start, config.end)
+                benchmark_close = _fetch_close(config.benchmark, fetch_start, config.end, source)
     else:
         notes.append("這次用呼叫端給的價格，沒有再向資料源要。")
 
@@ -309,11 +289,11 @@ def run_research(
             symbols,
             bench_returns,
             benchmark_close,
-            fundamentals_loader,
             notes,
+            source,
         )
 
-    strategy = build_strategy(key, strategy_params(config), fundamentals_loader=fundamentals_loader)
+    strategy = build_strategy(key, strategy_params(config))
     extra = {}
     if config.market:
         extra["market"] = config.market
@@ -348,6 +328,7 @@ def run_research(
     )
     result = _overlay(packed, prepared, benchmark_close, strategy=strategy)
     result.prices = prepared
+    result.source = source
     return result
 
 
@@ -395,8 +376,10 @@ def attach_crosscheck(result: ResearchResult):
         bars[symbol] = frame
     if not bars:
         raise ResearchError("價格裡沒有 Open 和 Close，沒辦法用第二引擎對帳。")
+    from backtest_system.strategies import manages_book
+
     key = canonical_strategy(result.config.strategy)
-    mode = "pooled" if key in {"cross_section", "core_satellite"} else "sleeves"
+    mode = "pooled" if manages_book(key) else "sleeves"
     costs = {
         symbol: resolve_costs(
             symbol=symbol,
@@ -481,31 +464,9 @@ def _display_width(text: str) -> int:
     return width
 
 
-def _run_walk(config, key, prices, symbols, bench_returns, benchmark_close, fundamentals_loader, notes):
-    screen = None
+def _run_walk(config, key, prices, symbols, bench_returns, benchmark_close, notes, source):
     if key == "cross_section":
-        notes.append("橫截面策略在每個測試窗裡自己排名，這次沒有再套一層篩選。")
-    elif config.use_screener or config.use_factor_scoring:
-        screen = pit_screen(
-            pe_max=config.pe_max if config.use_screener else None,
-            roe_min=config.roe_min if config.use_screener else None,
-            rev_growth_min=config.rev_growth_min if config.use_screener else None,
-            mcap_min=config.mcap_min if config.use_screener else None,
-            active_factors=config.active_factors if config.use_factor_scoring else {},
-            top_n=config.factor_top_n if config.use_factor_scoring else None,
-            method=config.norm_method,
-            use_thresholds=config.use_screener,
-        )
-        notes.append("Walk-forward 的選股日是該折訓練窗的第一天，用 point-in-time，不是今天的快照。")
-
-    factory = None
-    grid = None
-    if fundamentals_loader is not None or key in {"cross_section", "core_satellite", "trend_stop"}:
-        # Built-in grid. The single-run params block is not what gets searched.
-        grid = default_param_grid(key)
-
-        def factory(params, loader=fundamentals_loader):
-            return build_strategy(key, params, fundamentals_loader=loader)
+        notes.append("橫截面策略在每個測試窗裡自己排名。")
 
     benchmark = None
     if bench_returns is not None:
@@ -527,9 +488,6 @@ def _run_walk(config, key, prices, symbols, bench_returns, benchmark_close, fund
         holdout_months=config.holdout_months,
         open_holdout=config.open_holdout,
         metric="sharpe",
-        param_grid=grid,
-        strategy_factory=factory,
-        screen=screen,
         initial_capital=config.initial_capital,
         commission=config.commission,
         slippage=config.slippage,
@@ -562,6 +520,7 @@ def _run_walk(config, key, prices, symbols, bench_returns, benchmark_close, fund
     packed.selection = wf.selection
     result = _overlay(packed, prices, benchmark_close, strategy=None)
     result.prices = prices
+    result.source = source
     return result
 
 
@@ -645,9 +604,13 @@ def _prefetch_start(config: RunConfig, key: str) -> str:
         bars = config.warmup_bars
     elif key == "trend_stop":
         bars = int(strategy_params(config).get("trend_window", 100) or 100)
-    elif key == "cross_section":
+    elif key in {"cross_section", "etf_rotation", "dual_momentum", "tsmom"}:
         params = strategy_params(config)
-        bars = int(params.get("momentum_lookback", 252)) + int(params.get("momentum_skip", 21))
+        lookback = params.get("momentum_lookback", params.get("lookback", 252))
+        skip = params.get("momentum_skip", params.get("skip", 21))
+        bars = int(lookback) + int(skip)
+    elif key in {"turtle", "donchian"}:
+        bars = int(strategy_params(config).get("entry", 55))
     elif key == "core_satellite":
         bars = 120
     else:
@@ -662,21 +625,29 @@ def _apply_provider(provider: str | None) -> None:
         os.environ["BACKTEST_DATA_PROVIDER"] = provider
 
 
-def _fetch_prices(symbols: Sequence[str], start: str, end: str) -> dict[str, pd.DataFrame]:
+def _source_name(config: RunConfig, symbols: Sequence[str], injected: bool) -> str:
+    if injected:
+        return config.provider or "provided"
+    from backtest_system.providers import choose_source
+
+    return choose_source(symbols, config.provider)
+
+
+def _fetch_prices(symbols: Sequence[str], start: str, end: str, provider: str) -> dict[str, pd.DataFrame]:
     from backtest_system.data import fetch_data
 
     frames = {}
     for symbol in symbols:
-        frame = fetch_data(symbol, start, end)
+        frame = fetch_data(symbol, start, end, provider=provider)
         if frame is not None and not frame.empty:
             frames[symbol] = frame
     return frames
 
 
-def _fetch_close(symbol: str, start: str, end: str) -> pd.Series | None:
+def _fetch_close(symbol: str, start: str, end: str, provider: str) -> pd.Series | None:
     from backtest_system.data import fetch_data
 
-    frame = fetch_data(symbol, start, end)
+    frame = fetch_data(symbol, start, end, provider=provider)
     if frame is None or frame.empty or "Close" not in frame.columns:
         return None
     return frame["Close"]
@@ -945,9 +916,3 @@ def _number(name: str, value, *, minimum: float, strict: bool = False) -> float:
         op = ">" if strict else ">="
         raise ConfigError(f"{name} must be {op} {minimum}")
     return number
-
-
-def _optional_number(value):
-    if value is None or value == "":
-        return None
-    return float(value)

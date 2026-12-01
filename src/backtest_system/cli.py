@@ -17,7 +17,7 @@ from datetime import date, timedelta
 
 from backtest_system.engine.crosscheck import OptionalEngineError
 from backtest_system.research.baselines import infer_benchmark
-from backtest_system.research.report import strategy_label
+from backtest_system.research.report import source_label, strategy_label
 from backtest_system.research.runner import (
     ConfigError,
     ResearchError,
@@ -29,7 +29,7 @@ from backtest_system.research.runner import (
     write_report,
 )
 from backtest_system.research.walk_forward import WalkForwardError
-from backtest_system.strategies import canonical_strategy
+from backtest_system.strategies import canonical_strategy, default_universe
 
 _USAGE = """\
 用法
@@ -40,10 +40,6 @@ _USAGE = """\
 用瀏覽器打開終端機印出的那個檔。
 """
 
-_QUICK_TICKERS = {
-    "cross_section": ["AAPL", "MSFT", "GOOGL", "AMZN"],
-    "core_satellite": ["AAPL", "MSFT", "GOOGL", "AMZN"],
-}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,7 +117,7 @@ def _run_simple(argv: list[str]) -> int:
     )
     parser.add_argument(
         "strategy",
-        help="buy_and_hold、ma_cross、rsi、bollinger、macd、trend_stop、cross_section、core_satellite",
+        help="例如 trend_stop、donchian、turtle、etf_rotation、dual_momentum",
     )
     parser.add_argument("--report", action="store_true", help="寫出 report.html")
     parser.add_argument("--tickers", help="逗號分隔。省略時單檔策略用 SPY")
@@ -130,7 +126,12 @@ def _run_simple(argv: list[str]) -> int:
     parser.add_argument("--capital", type=float, dest="initial_capital", help="初始資金，預設 100000")
     parser.add_argument("--benchmark", help="基準代碼。空字串表示不要")
     parser.add_argument("--output", dest="output_dir", help="輸出目錄，預設 output/<策略>")
-    parser.add_argument("--provider", help="價格來源，預設 yahoo。金鑰仍從環境變數讀")
+    parser.add_argument(
+        "--source",
+        "--provider",
+        dest="provider",
+        help="價格來源。省略時美股用 yahoo，台股有永豐金鑰用 shioaji，否則 finmind，加密貨幣用 binance",
+    )
     args = parser.parse_args(argv)
     try:
         config = quick_config(
@@ -161,7 +162,12 @@ def _run_config(argv: list[str]) -> int:
     parser.add_argument("--end", help="結束日，不含當天")
     parser.add_argument("--capital", type=float, dest="initial_capital", help="初始資金")
     parser.add_argument("--benchmark", help="基準代碼。省略時依市場用 SPY 或 0050.TW；空字串表示不要")
-    parser.add_argument("--provider", help="價格來源，金鑰仍從環境變數讀")
+    parser.add_argument(
+        "--source",
+        "--provider",
+        dest="provider",
+        help="價格來源。省略時依代碼自動選。金鑰仍從環境變數讀",
+    )
     parser.add_argument("--output", dest="output_dir", help="圖和指標的輸出目錄")
     parser.add_argument("--report", action="store_true", help="寫出 report.html")
     parser.add_argument("--walk-forward", action="store_true", help="改跑分段檢驗")
@@ -215,6 +221,7 @@ def _print_result(result, written, report, config) -> None:
     print(strategy_label(result.config.strategy))
     print(symbols)
     print(f"{result.config.start} 到 {result.config.end}")
+    print(f"資料來源  {source_label(getattr(result, 'source', '') or result.config.provider)}")
     print()
     print(format_metrics(result.metrics_display))
     holdout = None if result.walk_forward is None else result.walk_forward.holdout
@@ -275,7 +282,7 @@ def _overrides(args: argparse.Namespace) -> dict:
 
 def _names(tickers: str | list[str] | None, key: str) -> list[str]:
     if tickers is None:
-        return list(_QUICK_TICKERS.get(key, ["SPY"]))
+        return default_universe(key)
     if isinstance(tickers, str):
         names = [part.strip().upper() for part in tickers.split(",") if part.strip()]
     else:
