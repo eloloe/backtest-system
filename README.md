@@ -65,6 +65,8 @@ python cli.py --config examples/trend_stop.yaml --cross-check nautilus
 | `src/backtest_system/research/` | walk-forward、Deflated Sharpe／Holm、基準與噪音、報告、runner、績效指標 |
 | `src/backtest_system/fundamentals/` | point-in-time 財報、篩選、因子。即時快照沒有快取 |
 | `src/backtest_system/providers/` | Yahoo / Tiingo / Polygon / Shioaji 與本機 Parquet 快取 |
+| `src/backtest_system/alpha/` | 表達式 alpha。Delay 1、固定本金、圖和通過與否 |
+| `pages/Alpha.py` | 上面那條引擎的 Streamlit 頁 |
 | `examples/` | 三個策略的範例設定。沒有金鑰 |
 
 
@@ -377,6 +379,35 @@ params:
 核心只能是買進持有，或同一套趨勢停損。衛星可以是趨勢停損、原本的四個技術策略，或橫截面。`core_symbol` 有填的話，核心只交易那一檔，而且這檔要在價格裡；沒填就跟衛星用同一份清單、等權。`examples/core_satellite.yaml` 是核心 SPY 買進持有 70%、衛星在股票池上做趨勢停損 30%。
 
 Walk-forward 的核心衛星格點把權重釘在 70/30，只換袖的做法，不搜尋比例。
+
+## Alpha 表達式
+
+寫一條式子，做成每天的多空權重。本金固定，預設 20,000,000。標題上的報酬率、最大回撤、適應度用一半本金。
+
+美股股票池從現在的 S&P 500 成分裡，依 20 日平均成交金額取前 N 檔，每月重排（`--rank Q` 改每季）。台股從現在的上市股票取前 50、150 或 200 檔，同一種排法。成分股用現在的名單，已下市的不在裡面。
+
+```bash
+pip install -e ".[dev]"
+python -m backtest_system.alpha examples
+python -m backtest_system.alpha run "rank(-ts_delta(close,5))" \
+    --region us --universe top500 --neutral industry --decay 4 --trunc 0.08
+```
+
+報告在 `output/alpha/report.html`。畫面：`streamlit run app.py`，打開 Alpha。
+
+台股代碼走現有的 Yahoo（`.TW`）或你選的 provider。
+
+### Expression backtest
+
+An expression becomes a long/short book on a fixed book size. Headline returns, drawdown, and fitness use half the book.
+
+The US pool is the current S&P 500, cut to the top N by 20-day average dollar volume and re-ranked each month (`--rank Q` for quarters). Taiwan uses the current TWSE list, cut to the top 50, 150, or 200 the same way. The constituent list is today's list, so names that have left the market are absent.
+
+```bash
+python -m backtest_system.alpha run "rank(-ts_delta(close,5))" \
+    --region us --universe top500 --neutral industry --decay 4 --trunc 0.08 \
+    --start 2022-01-01 --end 2026-01-01 --holdout 2025-01-01
+```
 
 ## 免責聲明
 
