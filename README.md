@@ -65,6 +65,8 @@ python cli.py --config examples/trend_stop.yaml --cross-check nautilus
 | `src/backtest_system/research/` | walk-forward、Deflated Sharpe／Holm、基準與噪音、報告、runner、績效指標 |
 | `src/backtest_system/fundamentals/` | point-in-time 財報、篩選、因子。即時快照沒有快取 |
 | `src/backtest_system/providers/` | Yahoo / Tiingo / Polygon / Shioaji 與本機 Parquet 快取 |
+| `src/backtest_system/search/` | 可中斷的大量趨勢格點。NumPy／CuPy 同一套 kernel，chunk 寫到 Parquet |
+| `notebooks/gpu_strategy_search.ipynb` | Colab A100 的進入點。預設跑小格點 |
 | `examples/` | 三個策略的範例設定。沒有金鑰 |
 
 
@@ -377,6 +379,60 @@ params:
 核心只能是買進持有，或同一套趨勢停損。衛星可以是趨勢停損、原本的四個技術策略，或橫截面。`core_symbol` 有填的話，核心只交易那一檔，而且這檔要在價格裡；沒填就跟衛星用同一份清單、等權。`examples/core_satellite.yaml` 是核心 SPY 買進持有 70%、衛星在股票池上做趨勢停損 30%。
 
 Walk-forward 的核心衛星格點把權重釘在 70/30，只換袖的做法，不搜尋比例。
+
+## Colab A100 上的大量搜尋
+
+`src/backtest_system/search/` 把四個趨勢家族掃過一組商品：均線／EMA 交叉、唐奇安突破、時間序列動量加波動目標、ATR 移動停損。部位是全額資金、不加槓桿的多頭。訊號在收盤形成，下一根開盤才成交。0/1 的部位一旦滿倉就留著股數，不會每天為了貼回權重 1 再買賣一次；波動目標那種小數權重則每根都再平衡。成本走現有的 `resolve_costs`：美股與期貨代理是佣金加滑價，台股是券商手續費（有最低收費）加賣出交易稅。夏普在扣成本之後計算，無風險利率預設 0，這樣 1.5 跟研究迴圈裡的門檻同一把尺。
+
+宇宙不過濾能不能下單。報告裡另外標：美股與美股 ETF 可交易，台股 ETF（代碼 `00` 開頭）可交易，`^TWII` 是台指期的價格代理、標成可交易，台股個股（預設裡的 `2330.TW`）標成不能交易，`BTC-USD` / `ETH-USD` 標成只做研究。兩本帳都留著：一本含研究用商品，一本只接可交易標的。
+
+### 在 Colab 上跑
+
+1. 執行階段改成 A100（40GB 或 80GB 都可以，程式自己讀剩餘 VRAM）。
+2. 打開 `notebooks/gpu_strategy_search.ipynb`。
+3. 把第一格程式裡的 `PINNED_COMMIT` 設成這次要跑的完整 SHA。筆記本故意不把 SHA 寫死。
+4. 依序跑到「QUICK DEMO」。這一格是預設路徑：小格點、走 walk-forward、多重檢定和 HTML 報告都在裡面。
+5. 「FULL RUN」那一格預設 `RUN_FULL = False`。全部執行不會啟動大格點。要掃完整格點才把旗標改成 `True`，單獨跑那一格。
+
+筆記本會：看有沒有 GPU；在 Colab 上 `git clone` 後 checkout 到指定 commit；只裝目前缺的套件（`pip install --no-deps`，不去升級 Colab 已經有的 numpy / torch）；CUDA 12 裝 `cupy-cuda12x`，CUDA 11 裝 `cupy-cuda11x`，沒有 GPU 就不裝；掛上 Google Drive，輸出放在 `/content/drive/MyDrive/backtest-gpu-search`。價格快取也放在同一個 Drive 目錄，下一輪不用重下。下載失敗，或這台機器沒有網路，整份面板改成固定種子 `20260315` 的合成價格，報告上方會寫 **SYNTHETIC**。合成資料不會跟真的行情混在同一個快取檔。
+
+顯式要求 GPU 而機器上沒有 CUDA 時，`resolve_backend("gpu")` 直接丟 `GpuUnavailableError`，不會偷偷改走 NumPy。`auto` 才會在沒有裝置時用 NumPy。`device.json` 記下後端、裝置名稱、VRAM、CUDA、CuPy、NumPy、Python。`run_log.json` 記下牆鐘時間。
+
+### 中斷之後怎麼接
+
+每個任務有一個 job id：邏輯設定（模式、格點、商品、日期、walk-forward 參數、資金、種子）加上價格指紋的 sha256 前 20 碼。後端、輸出路徑、chunk 寬度、要不要打開 holdout、bootstrap 次數都不在這個 id 裡，所以同一份目錄可以先在 CPU 上跑、換到 GPU 再接。
+
+`manifest.json` 把 chunk 邊界寫死。重跑時沿用這些邊界，不會因為這次 VRAM 不一樣就把已完成的切法重切。每一塊先寫暫存 Parquet，`os.replace` 換上正式檔，然後才寫 `.ok`。兩步之間斷線，這塊會重算。`.ok` 在、而且 job id 與列數對得上，就跳過。進度是 tqdm，帶 ETA。
+
+換了日期、商品或格點，job id 變了。同一個輸出目錄會拒絕開工，避免把兩次搜尋的 Parquet 接在一起。換一個目錄即可。
+
+Holdout 預設鎖著。搜尋、測試窗、短名單的日報酬都停在 holdout 起點。要評最終候選，加 `--open-holdout`，或在筆記本裡把對應旗標打開。打開的時間、用的是哪一折的前 K 名，寫進 `holdout_log.json`。參數不再重選。
+
+### 這台機器量到的時間
+
+下面的數字來自沒有 CUDA 的 CPU（NumPy 2.5.5，Python 3.12）。**沒有 GPU 實測，也沒有加速比。** `benchmark.json` 裡 GPU 那一側是 `skipped`。
+
+Quick demo，合成價格，2016-01-01 到 2024-01-01，5 個商品、10 組參數、9 折、180 個 chunk、450 筆訓練窗試驗：牆鐘 **9.1 秒**，其中 kernel **8.0 秒**。含樣本外拼接、短名單的 DSR / CSCV / White / Hansen、打開 holdout、HTML 報告與一份小 benchmark。Colab 的 CPU 不一樣，預留幾分鐘即可。
+
+同一台機器再用真實 Yahoo 價格跑同一個 quick 格點，牆鐘 **9.8 秒**，`run_log` 的來源是 `yahoo`。樣本外政策夏普沒有到 1.5，也沒有高過無成本的買進持有，報告寫的是「否」。同一目錄再跑一次，180 個 chunk 都已有 `.ok`，牆鐘 **0.8 秒**。
+
+同一份 benchmark 在這台 CPU 上量到的均線掃描：128×250 根 0.020 秒，512×400 根 0.047 秒，2048×600 根 0.115 秒。工作是 16 個共用窗、每個參數一條帳戶。超過記憶體上限的尺寸會標 `skipped`，不填數字。
+
+Full 格點是 113,828 組參數（均線 55,286、唐奇安 27,720、動量 25,272、ATR 5,550）。乘上預設 12 個商品是 **1,365,936** 筆（參數，商品），再乘這段日期排得出的 9 個訓練折。這次沒有把完整格點跑完。上面那次 2048 參數 × 600 根花了 0.115 秒，約每秒 1.07×10⁷ 個「參數 × 根」。完整掃描還要帶暖機，一根參數在一折裡大約掃 800 根（最長均線約 300，加上 24 個月的訓練窗）。113,828 × 12 × 9 × 800 / 1.07×10⁷ ≈ **15 分鐘**的 bar scan。唐奇安和 ATR 的指標、以及每塊 Parquet，不在這個外推裡。這是 CPU 外推，不是 A100 的測量。A100 上 chunk 寬度跟內部 batch 依剩餘 VRAM 放大（chunk 最多 524,288 列，大約用掉剩餘 VRAM 的三到四成），掃描仍是 Python 的時間迴圈配上向量化的逐根更新，不會把「參數 × 時間 × 商品」整張張量攤開。
+
+### 自己在本機先看一小段
+
+```bash
+python -m backtest_system.search --mode quick --backend cpu --synthetic --open-holdout --benchmark --zip
+```
+
+輸出在 `output/gpu_search_quick/`（這個目錄不進 git）。`report.html` 裡有最終候選的淨值與回撤。同一條命令再跑一次會跳過已完成的 chunk。完整格點：
+
+```bash
+python -m backtest_system.search --mode full --backend auto
+```
+
+沒有 GPU 時 `auto` 用 NumPy。`--backend gpu` 在沒有 CUDA 的機器上會失敗退出。
 
 ## 免責聲明
 

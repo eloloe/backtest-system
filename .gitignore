@@ -10,4 +10,5 @@ build/
 venv/
 data_cache/
 .pytest_cache/
+.ipynb_checkpoints/
 output/

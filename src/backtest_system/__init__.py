@@ -2,7 +2,8 @@
 
 ``providers`` fetches prices, ``strategies`` builds signals and books,
 ``engine`` fills them, ``research`` runs walk-forward and the report,
-``fundamentals`` is the point-in-time screen. The Streamlit UI stays in
+``search`` is the chunked parameter scan, ``fundamentals`` is the
+point-in-time screen. The Streamlit UI stays in
 the repository-root ``app.py`` and is not imported here.
 """
 
