@@ -40,6 +40,8 @@ _EQUITY = re.compile(r"\d{4,6}[A-Z]?")
 _FUTURES_ROOT = re.compile(r"[A-Z]{2,3}")
 _FUTURES_CONTINUOUS = re.compile(r"[A-Z]{2,3}R[12]")
 _FUTURES_MONTH = re.compile(r"[A-Z]{2,3}[A-L]\d")
+_OPTION_CODE = re.compile(r"[A-Z]{2,4}\d{3,}[A-L]\d")
+_OPTION_ROOTS = {"TXO", "TX1", "TX2", "TX4", "TX5", "TEO", "TFO"}
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -66,6 +68,12 @@ def contract_code(symbol: str) -> str:
         return text
     if _FUTURES_CONTINUOUS.fullmatch(text) or _FUTURES_MONTH.fullmatch(text):
         return text
+    if _OPTION_CODE.fullmatch(text):
+        return text
+    if text in _OPTION_ROOTS:
+        raise ProviderError(
+            f"{symbol.strip()!r} 是選擇權商品，請給完整代碼，例如 TXO18000A4。"
+        )
     if _FUTURES_ROOT.fullmatch(text):
         return f"{text}R1"
     raise ProviderError(
@@ -77,6 +85,10 @@ def contract_code(symbol: str) -> str:
 
 def _is_futures(code: str) -> bool:
     return bool(_FUTURES_CONTINUOUS.fullmatch(code) or _FUTURES_MONTH.fullmatch(code))
+
+
+def _is_option(code: str) -> bool:
+    return bool(_OPTION_CODE.fullmatch(code))
 
 
 def _simulation_from_env(raw: str | None) -> bool:
@@ -180,6 +192,31 @@ def _minutes_from_kbars(kbars) -> pd.DataFrame:
     return frame
 
 
+def _daily_from_ticks(ticks, day: pd.Timestamp) -> pd.DataFrame | None:
+    data = _kbar_mapping(ticks)
+    closes = data.get("close", data.get("Close"))
+    if closes is None or len(closes) == 0:
+        return None
+    prices = pd.to_numeric(pd.Series(list(closes)), errors="coerce").dropna()
+    if prices.empty:
+        return None
+    volume = data.get("volume", data.get("Volume"))
+    if volume is None:
+        traded = 0.0
+    else:
+        traded = float(pd.to_numeric(pd.Series(list(volume)), errors="coerce").fillna(0).sum())
+    return pd.DataFrame(
+        {
+            "Open": [float(prices.iloc[0])],
+            "High": [float(prices.max())],
+            "Low": [float(prices.min())],
+            "Close": [float(prices.iloc[-1])],
+            "Volume": [traded],
+        },
+        index=pd.DatetimeIndex([day.normalize()]),
+    )
+
+
 def _to_daily(minutes: pd.DataFrame, *, futures: bool) -> pd.DataFrame:
     minutes = minutes.sort_index()
     minutes = minutes[~minutes.index.duplicated(keep="last")]
@@ -253,6 +290,9 @@ class ShioajiProvider(PriceProvider):
         futures = _is_futures(code)
         fetch_first = first - pd.Timedelta(days=_FUTURES_LOOKBACK_DAYS) if futures else first
         minutes = self._download_minutes(code, fetch_first, last)
+        if minutes.empty and _is_option(code):
+            daily = self._download_option_ticks(code, first, last)
+            return finalize_ohlcv(daily, start, end)
         if minutes.empty:
             return empty_ohlcv()
         return finalize_ohlcv(_to_daily(minutes, futures=futures), start, end)
@@ -282,6 +322,31 @@ class ShioajiProvider(PriceProvider):
             frame = _minutes_from_kbars(raw)
             if not frame.empty:
                 frames.append(frame)
+        if not frames:
+            return empty_ohlcv()
+        return pd.concat(frames)
+
+    def _download_option_ticks(self, code: str, first: pd.Timestamp, last: pd.Timestamp) -> pd.DataFrame:
+        """Daily bars from ticks when an option has no kbars. Read-only."""
+        api = self._connect()
+        try:
+            contract = api.contracts.get(code)
+        except Exception as exc:
+            raise ProviderError(f"Shioaji contract lookup failed: {self._scrub(exc)}") from None
+        if contract is None:
+            raise ProviderError(f"Shioaji has no contract for {code}.")
+        frames = []
+        day = first.normalize()
+        while day <= last.normalize():
+            if day.day_of_week < 5:
+                try:
+                    raw = api.ticks(contract=contract, date=day.strftime("%Y-%m-%d"))
+                except Exception as exc:
+                    raise ProviderError(f"Shioaji ticks failed: {self._scrub(exc)}") from None
+                frame = _daily_from_ticks(raw, day)
+                if frame is not None:
+                    frames.append(frame)
+            day += pd.Timedelta(days=1)
         if not frames:
             return empty_ohlcv()
         return pd.concat(frames)

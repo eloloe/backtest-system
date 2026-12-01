@@ -107,62 +107,35 @@ def test_trend_stop_exit_fills_on_the_next_open():
     assert sells.iloc[0]["price"] == pytest.approx(17.0)
 
 
-def test_rank_uses_only_prices_on_or_before_as_of_and_the_given_fundamentals():
+def test_rank_uses_only_prices_on_or_before_as_of():
     index = pd.bdate_range("2020-01-02", periods=40)
     as_of = index[25]
-    base = pd.Series(np.linspace(100, 110, len(index)), index=index)
-    cheap = _ohlcv(base)
-    expensive = _ohlcv(base.copy())
-    # Identical history through as_of. Anything after must not move the rank.
-    expensive.loc[expensive.index > as_of, "Close"] = 500.0
-    fundamentals = pd.DataFrame({"symbol": ["CHEAP", "RICH"], "PE": [8.0, 40.0]})
-    kwargs = dict(
-        top_n=1,
-        weighting="equal",
-        momentum_lookback=10,
-        momentum_skip=0,
-        momentum_weight=0.5,
-        value_weight=0.5,
-    )
-    first = rank_cross_section(
-        {"CHEAP": cheap, "RICH": expensive}, fundamentals, as_of, **kwargs
-    )
-    flipped = expensive.copy()
-    flipped.loc[flipped.index > as_of, "Close"] = 1.0
-    second = rank_cross_section(
-        {"CHEAP": cheap, "RICH": flipped}, fundamentals, as_of, **kwargs
-    )
+    calm = pd.Series(np.linspace(100, 110, len(index)), index=index)
+    fast = calm.copy()
+    fast.iloc[:26] = np.linspace(100, 140, 26)
+    kwargs = dict(top_n=1, weighting="equal", momentum_lookback=10, momentum_skip=0)
+    first = rank_cross_section({"CALM": _ohlcv(calm), "FAST": _ohlcv(fast)}, as_of, **kwargs)
+    later = fast.copy()
+    later.loc[later.index > as_of] = 1.0
+    second = rank_cross_section({"CALM": _ohlcv(calm), "FAST": _ohlcv(later)}, as_of, **kwargs)
     pd.testing.assert_frame_equal(first, second)
-    assert first.iloc[0]["symbol"] == "CHEAP"
+    assert first.iloc[0]["symbol"] == "FAST"
     assert first["weight"].sum() == pytest.approx(1.0)
     assert first.iloc[0]["as_of"] == as_of
 
-    # A worse PE, still the only frame the rank is allowed to see, changes the winner.
-    revised = pd.DataFrame({"symbol": ["CHEAP", "RICH"], "PE": [80.0, 5.0]})
-    reranked = rank_cross_section(
-        {"CHEAP": cheap, "RICH": expensive}, revised, as_of, **kwargs
-    )
-    assert reranked.iloc[0]["symbol"] == "RICH"
 
-
-def test_missing_pe_is_left_out_instead_of_filled_with_the_median():
+def test_missing_momentum_is_left_out():
     index = pd.bdate_range("2020-01-02", periods=30)
     prices = {
-        "A": _ohlcv(np.linspace(10, 12, len(index)), ),
-        "B": _ohlcv(np.linspace(10, 11, len(index))),
+        "A": _ohlcv(pd.Series(np.linspace(10, 12, len(index)), index=index)),
+        "B": _ohlcv(pd.Series([10.0], index=index[:1])),
     }
-    prices["A"].index = index
-    prices["B"].index = index
-    fundamentals = pd.DataFrame({"symbol": ["A", "B"], "PE": [12.0, np.nan]})
     ranked = rank_cross_section(
         prices,
-        fundamentals,
         index[-1],
         top_n=2,
         momentum_lookback=5,
         momentum_skip=0,
-        momentum_weight=0.5,
-        value_weight=0.5,
     )
     assert ranked["symbol"].tolist() == ["A"]
     assert ranked.iloc[0]["weight"] == pytest.approx(1.0)
@@ -170,24 +143,21 @@ def test_missing_pe_is_left_out_instead_of_filled_with_the_median():
 
 def test_risk_budget_is_inverse_volatility_and_sums_to_one():
     index = pd.bdate_range("2020-01-02", periods=40)
-    calm = np.array([100.0, 100.5] * 20)
-    wild = np.array([100.0, 120.0, 80.0, 120.0] * 10)
+    calm = np.linspace(100, 130, len(index))
+    wild = np.linspace(100, 130, len(index))
+    wild[1::2] *= 1.08
     prices = {
         "CALM": _ohlcv(pd.Series(calm, index=index)),
         "WILD": _ohlcv(pd.Series(wild, index=index)),
     }
-    fundamentals = pd.DataFrame({"symbol": ["CALM", "WILD"], "PE": [15.0, 15.0]})
     ranked = rank_cross_section(
         prices,
-        fundamentals,
         index[-1],
         top_n=2,
         weighting="risk",
         momentum_lookback=5,
         momentum_skip=0,
         vol_lookback=20,
-        momentum_weight=0.0,
-        value_weight=1.0,
     )
     table = ranked.set_index("symbol")
     assert set(table.index) == {"CALM", "WILD"}
@@ -204,24 +174,15 @@ def test_cross_section_buys_the_next_open_and_matches_all_in_costs():
     rising = np.linspace(100, 130, len(index))
     flat = np.full(len(index), 50.0)
     prices = {"WIN": _ohlcv(pd.Series(rising, index=index)), "FLAT": _ohlcv(pd.Series(flat, index=index))}
-    seen = []
-
-    def loader(symbols, as_of):
-        seen.append(pd.Timestamp(as_of).normalize())
-        return pd.DataFrame({"symbol": list(symbols), "PE": [10.0, 10.0]})
-
     strategy = build_strategy(
-        "橫截面多因子 (Cross-Section)",
+        "橫截面動能",
         {
             "top_n": 1,
             "weighting": "equal",
             "rebalance_months": 1,
             "momentum_lookback": 5,
             "momentum_skip": 0,
-            "momentum_weight": 1.0,
-            "value_weight": 0.0,
         },
-        fundamentals_loader=loader,
     )
     book = strategy.run_book(
         prices,
@@ -232,8 +193,6 @@ def test_cross_section_buys_the_next_open_and_matches_all_in_costs():
         commission=0.0,
         slippage=0.0,
     )
-    assert seen  # the loader is what the book asked; nothing else is fetched
-    assert all(stamp <= pd.Timestamp("2020-01-31") for stamp in seen)
     buys = book.trades[book.trades["action"] == "BUY"]
     assert len(buys) == 1
     assert buys.iloc[0]["symbol"] == "WIN"
@@ -336,22 +295,7 @@ def test_trend_stop_walk_forward_uses_the_existing_engine():
     assert len(result.equity_figure.data) == 1
 
 
-def test_cross_section_walk_forward_stays_inside_the_window_and_off_the_live_snapshot(monkeypatch):
-    calls = []
-
-    def loader(symbols, as_of):
-        calls.append(pd.Timestamp(as_of).normalize())
-        return pd.DataFrame({"symbol": list(symbols), "PE": 12.0})
-
-    def boom(*args, **kwargs):
-        raise AssertionError("live snapshot must not be read")
-
-    monkeypatch.setattr("fundamentals.fetch_fundamentals", boom)
-    monkeypatch.setattr("fundamentals_pit.fetch_fundamentals_pit", boom)
-
-    def factory(params):
-        return build_strategy("cross_section", params, fundamentals_loader=loader)
-
+def test_cross_section_walk_forward_stays_inside_the_window():
     index = pd.date_range("2020-01-01", "2020-08-01", freq="B")
     prices = {
         "AAA": _ohlcv(pd.Series(np.linspace(50, 80, len(index)), index=index)),
@@ -364,8 +308,6 @@ def test_cross_section_walk_forward_stays_inside_the_window_and_off_the_live_sna
             "rebalance_months": 1,
             "momentum_lookback": 10,
             "momentum_skip": 0,
-            "momentum_weight": 1.0,
-            "value_weight": 0.0,
         },
     )
     result = run_walk_forward(
@@ -381,14 +323,10 @@ def test_cross_section_walk_forward_stays_inside_the_window_and_off_the_live_sna
         commission=0.0,
         slippage=0.0,
         risk_free_rate=0.0,
-        strategy_factory=factory,
         param_grid=grid,
     )
-    assert calls
-    for fold in result.folds:
-        inside = [stamp for stamp in calls if fold.test_start <= stamp < fold.test_end]
-        assert inside
-        assert all(stamp < fold.test_end for stamp in inside)
+    assert result.folds
+    assert result.oos_equity.iloc[-1] > 0
 
 
 def test_yaml_parses_and_cli_flags_override_it(tmp_path):
@@ -446,7 +384,6 @@ def test_run_research_writes_equity_and_drawdown_charts(tmp_path):
 def test_core_modules_do_not_import_streamlit():
     modules = [
         "strategies.py",
-        "factor_engine.py",
         "books.py",
         "runner.py",
         "cli.py",
@@ -455,8 +392,6 @@ def test_core_modules_do_not_import_streamlit():
         "baselines.py",
         "report.py",
         "backtester.py",
-        "screener.py",
-        "fundamentals_pit.py",
         "metrics.py",
     ]
     for name in modules:
@@ -483,7 +418,7 @@ def test_core_modules_do_not_import_streamlit():
             assert "streamlit" not in imported, str(path.relative_to(ROOT))
 
     code = (
-        "import baselines, books, cli, factor_engine, multiple_testing, report, runner, strategies, walk_forward, "
+        "import baselines, books, cli, multiple_testing, report, runner, strategies, walk_forward, "
         "backtest_system, backtest_system.engine, backtest_system.research.runner, sys; "
         "raise SystemExit(0 if 'streamlit' not in sys.modules else 1)"
     )

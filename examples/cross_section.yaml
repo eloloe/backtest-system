@@ -1,5 +1,4 @@
-# 橫截面多因子。每次再平衡只用當天已公開的財報（point-in-time）和當天以前的收盤。
-# 不讀 Yahoo 今天的快照。金鑰不要寫在這裡；FMP 若要更長的財報，設 FMP_API_KEY。
+# 橫截面動能。每次再平衡只用當天以前的收盤。金鑰不要寫在這裡。
 
 strategy: cross_section
 tickers: [AAPL, MSFT, GOOGL, AMZN, META, NVDA, JPM, XOM]
@@ -23,5 +22,3 @@ cross_section:
   momentum_lookback: 252
   momentum_skip: 21         # 用 t-21 的收盤，不把最近一個月算進動能
   vol_lookback: 63
-  momentum_weight: 0.5
-  value_weight: 0.5         # 價值是 1/PE。PE 缺了或不大於 0，這期不排這檔

@@ -10,7 +10,9 @@ ensure_src()
 
 from backtest_system.providers import (
     CachingProvider,
+    CcxtProvider,
     DataProviderConfigError,
+    FinMindProvider,
     MissingApiKeyError,
     PolygonProvider,
     PriceProvider,
@@ -18,12 +20,15 @@ from backtest_system.providers import (
     ShioajiProvider,
     TiingoProvider,
     YahooProvider,
+    choose_source,
     get_provider,
 )
 
 __all__ = [
     "CachingProvider",
+    "CcxtProvider",
     "DataProviderConfigError",
+    "FinMindProvider",
     "MissingApiKeyError",
     "PolygonProvider",
     "PriceProvider",
@@ -31,5 +36,6 @@ __all__ = [
     "ShioajiProvider",
     "TiingoProvider",
     "YahooProvider",
+    "choose_source",
     "get_provider",
 ]

@@ -28,10 +28,9 @@ the cost-aware equity from ``Backtester``. Sharpe is the default. Ties
 keep the earlier grid row.
 
 Screens, when supplied, are called at the train window's first day. The
-same names are used for that fold's train and test. ``pit_screen`` reads
-``fetch_fundamentals_pit`` and does not call the live Yahoo snapshot.
-Opening the holdout re-screens at the holdout start; the parameters stay
-the ones frozen above.
+same names are used for that fold's train and test. Opening the holdout
+calls the screen again at the holdout start; the parameters stay the ones
+frozen above.
 
 Each test book starts in cash. Test-window returns are compounded into one
 out-of-sample equity curve. Gap days are not inserted as flat returns.
@@ -53,11 +52,11 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from backtest_system.engine.backtester import Backtester
-from backtest_system.fundamentals.pit import fetch_fundamentals_pit
 from backtest_system.research.metrics import calculate_metrics
+from backtest_system.research.theme import DRAWDOWN, DRAWDOWN_FILL, EQUITY, apply
 from backtest_system.research.multiple_testing import sharpe_pvalue, summarize_selection
-from backtest_system.fundamentals.screener import apply_factor_score, filter_stocks
 from backtest_system.strategies import BaseStrategy, build_strategy
+from backtest_system.strategies.library import GRIDS as _LIBRARY_GRIDS
 from backtest_system.strategies import canonical_strategy as _strategy_key
 
 DEFAULT_TRAIN_MONTHS = 24
@@ -113,8 +112,6 @@ DEFAULT_PARAM_GRIDS: dict[str, tuple[dict, ...]] = {
             "rebalance_months": 3,
             "momentum_lookback": 63,
             "momentum_skip": 0,
-            "momentum_weight": 0.5,
-            "value_weight": 0.5,
         },
         {
             "top_n": 3,
@@ -122,8 +119,6 @@ DEFAULT_PARAM_GRIDS: dict[str, tuple[dict, ...]] = {
             "rebalance_months": 3,
             "momentum_lookback": 126,
             "momentum_skip": 21,
-            "momentum_weight": 1.0,
-            "value_weight": 0.5,
         },
         {
             "top_n": 2,
@@ -131,8 +126,6 @@ DEFAULT_PARAM_GRIDS: dict[str, tuple[dict, ...]] = {
             "rebalance_months": 1,
             "momentum_lookback": 63,
             "momentum_skip": 0,
-            "momentum_weight": 0.5,
-            "value_weight": 0.5,
         },
     ),
     # Weights stay 70/30. The grid only changes the sleeves, not the mix.
@@ -161,10 +154,8 @@ DEFAULT_PARAM_GRIDS: dict[str, tuple[dict, ...]] = {
         },
     ),
 }
+DEFAULT_PARAM_GRIDS.update(_LIBRARY_GRIDS)
 
-_COLOR_EQUITY = "#58A6FF"
-_COLOR_DRAWDOWN = "#F85149"
-_COLOR_DRAWDOWN_FILL = "rgba(248, 81, 73, 0.25)"
 
 ScreenFn = Callable[[pd.Timestamp, Sequence[str]], Sequence[str]]
 StrategyFactory = Callable[[Mapping], BaseStrategy]
@@ -304,62 +295,6 @@ def make_strategy(strategy: str, params: Mapping | None = None) -> BaseStrategy:
         return build_strategy(strategy, params)
     except ValueError as exc:
         raise WalkForwardError(str(exc)) from exc
-
-
-def pit_screen(
-    *,
-    pe_max: float | None = None,
-    roe_min: float | None = None,
-    rev_growth_min: float | None = None,
-    mcap_min: float | None = None,
-    mcap_max: float | None = None,
-    active_factors: Mapping[str, float] | None = None,
-    top_n: int | None = None,
-    method: str = "zscore",
-    lag_days: int | None = None,
-    use_thresholds: bool = True,
-) -> ScreenFn:
-    """Screen at a fold's ``as_of`` with point-in-time fundamentals.
-
-    The returned callable never reads the live Yahoo snapshot. Price factors
-    (momentum, volatility) stop on ``as_of`` via ``apply_factor_score``.
-    """
-    factors = {
-        str(name): float(weight)
-        for name, weight in (active_factors or {}).items()
-        if weight
-    }
-
-    def screen(as_of, symbols: Sequence[str]) -> list[str]:
-        names = [str(symbol) for symbol in symbols]
-        frame = fetch_fundamentals_pit(names, as_of, lag_days=lag_days)
-        if use_thresholds:
-            frame = filter_stocks(
-                frame,
-                pe_max=pe_max,
-                roe_min=roe_min,
-                rev_growth_min=rev_growth_min,
-                mcap_min=mcap_min,
-                mcap_max=mcap_max,
-            )
-        picked = frame["symbol"].tolist()
-        if not factors:
-            return picked
-        if not picked:
-            return []
-        limit = len(picked) if top_n is None else min(int(top_n), len(picked))
-        if limit <= 0:
-            return []
-        ranked = apply_factor_score(
-            frame,
-            as_of=as_of,
-            active_factors=factors,
-            top_n=limit,
-            method=method,
-        )
-        return ranked["symbol"].tolist()
-
-    return screen
 
 
 def build_folds(
@@ -631,20 +566,12 @@ def equity_figure(equity: pd.Series, title: str) -> go.Figure:
             x=equity.index,
             y=equity,
             name="淨值",
-            line=dict(color=_COLOR_EQUITY, width=2.5),
-            fill="tozeroy",
-            fillcolor="rgba(88,166,255,0.06)",
+            line=dict(color=EQUITY, width=1.75),
         )
     )
-    fig.update_layout(
-        title=title,
-        xaxis_title="日期",
-        yaxis_title="投資組合價值",
-        template="plotly_dark",
-        height=420,
-        margin=dict(t=60, b=40),
-    )
-    return fig
+    fig.update_layout(title=title, xaxis_title="日期", yaxis_title="帳戶價值", height=440)
+    fig.update_yaxes(tickformat=",.0f")
+    return apply(fig, height=440)
 
 
 def drawdown_figure(equity: pd.Series, title: str) -> go.Figure:
@@ -656,20 +583,13 @@ def drawdown_figure(equity: pd.Series, title: str) -> go.Figure:
             x=drawdown.index,
             y=drawdown,
             name="回撤",
-            line=dict(color=_COLOR_DRAWDOWN, width=1.5),
+            line=dict(color=DRAWDOWN, width=1.5),
             fill="tozeroy",
-            fillcolor=_COLOR_DRAWDOWN_FILL,
+            fillcolor=DRAWDOWN_FILL,
         )
     )
-    fig.update_layout(
-        title=title,
-        xaxis_title="日期",
-        yaxis_title="回撤 (%)",
-        template="plotly_dark",
-        height=240,
-        margin=dict(t=50, b=40),
-    )
-    return fig
+    fig.update_layout(title=title, xaxis_title="日期", yaxis_title="回撤 (%)", height=280)
+    return apply(fig, height=280)
 
 
 def _run_fold(

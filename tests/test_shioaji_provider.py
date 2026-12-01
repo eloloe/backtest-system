@@ -154,10 +154,17 @@ def test_cache_keeps_the_shioaji_name(monkeypatch, tmp_path):
         ("txf", "TXFR1"),
         ("TXFR2", "TXFR2"),
         ("MXFA6", "MXFA6"),
+        ("TXO18000A4", "TXO18000A4"),
+        ("tx118000c4", "TX118000C4"),
     ],
 )
 def test_contract_code_strips_yahoo_suffixes_and_maps_the_near_month(symbol, expected):
     assert contract_code(symbol) == expected
+
+
+def test_option_root_asks_for_a_full_code():
+    with pytest.raises(ProviderError, match="TXO18000A4"):
+        contract_code("TXO")
 
 
 @pytest.mark.parametrize("symbol", ["", "   ", ".TW", "AAPL", "BTC-USD", "BRK.B"])
@@ -336,3 +343,24 @@ def test_fetch_data_swallows_kbars_errors(monkeypatch, capsys):
     assert frame.empty
     message = "Error fetching 2330.TW from shioaji: Shioaji kbars failed: kbars down"
     assert message in capsys.readouterr().out
+
+
+def test_option_without_kbars_falls_back_to_ticks(monkeypatch):
+    api = _install(monkeypatch, [])
+    _keys(monkeypatch)
+    api.tick_dates = []
+
+    def ticks(contract, date):
+        api.tick_dates.append(date)
+        if date != "2020-01-02":
+            return {"close": [], "volume": []}
+        return {"close": [100.0, 110.0, 90.0, 105.0], "volume": [1, 1, 1, 1]}
+
+    api.ticks = ticks
+    frame = ShioajiProvider().fetch_ohlcv("TXO18000A4", "2020-01-01", "2020-01-04")
+    assert frame["Close"].tolist() == [105.0]
+    assert frame["High"].iloc[0] == 110.0
+    assert frame["Low"].iloc[0] == 90.0
+    assert frame["Open"].iloc[0] == 100.0
+    assert "2020-01-02" in api.tick_dates
+    assert not hasattr(api, "place_order")
