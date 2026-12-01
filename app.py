@@ -2,93 +2,92 @@
 import warnings
 from datetime import datetime
 
-import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
 
 from baselines import infer_benchmark
 from fundamentals import fetch_fundamentals, fetch_fundamentals_pit, reporting_lag_days
 from factor_engine import FACTOR_REGISTRY
+from report import (
+    annual_returns_figure,
+    monthly_returns_figure,
+    returns_histogram,
+    rolling_volatility_figure,
+    score_figure,
+    signal_figure,
+)
 from screener import apply_factor_score, filter_stocks
 from strategies import canonical_strategy
 from runner import ResearchError, RunConfig, run_research
-from walk_forward import WalkForwardError
+from walk_forward import WalkForwardError, drawdown_figure
 
 warnings.filterwarnings("ignore")
 
-# ──────────────────────────────────────────────
-# 頁面設定
-# ──────────────────────────────────────────────
 st.set_page_config(
-    page_title="金融回測系統",
-    page_icon="",
+    page_title="回測",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
-# ──────────────────────────────────────────────
-# 自訂 CSS
-# ──────────────────────────────────────────────
+
 st.markdown(
     """
 <style>
-/* 全域背景 */
-.stApp { background-color: #0D1117; color: #E6EDF3; }
-
-/* 側邊欄 */
-section[data-testid="stSidebar"] { background-color: #161B22; }
-
-/* 側邊欄文字（標題、標籤、說明）強制為亮色，避免深色底配深灰字看不到 */
-section[data-testid="stSidebar"] * { color: #E6EDF3; }
+.stApp { background-color: #f6f4ef; font-variant-numeric: tabular-nums; }
+section[data-testid="stSidebar"] { background-color: #efece6; }
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3 { color: #F0F6FC; }
+section[data-testid="stSidebar"] h3 { font-weight: 560; letter-spacing: 0; }
 
-/* 一般文字、Widget 標籤 */
-.stApp, .stApp p, .stApp label, .stApp span,
-[data-testid="stWidgetLabel"] p,
-[data-testid="stMarkdownContainer"] p { color: #E6EDF3; }
-
-/* 輸入框 / 數字框內文字保持深底亮字 */
-.stApp input, .stApp textarea { color: #E6EDF3 !important; }
-
-/* 說明用的 st.info / st.error 等提示區塊文字 */
-[data-testid="stAlert"] * { color: #E6EDF3; }
-
-/* 標題區塊 */
-.hero {
-    background: linear-gradient(135deg, #1F2937 0%, #111827 100%);
-    border: 1px solid #30363D;
-    border-radius: 14px;
-    padding: 28px 32px;
-    margin-bottom: 24px;
+.masthead {
+    padding: 4px 0 20px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid rgba(28, 25, 23, 0.16);
 }
-.hero h1 { margin: 0; font-size: 2rem; color: #E6EDF3; }
-.hero p  { margin: 6px 0 0; color: #8B949E; font-size: 0.95rem; }
-
-/* KPI 卡片 */
-.kpi-grid { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
-.kpi-card {
-    flex: 1; min-width: 130px;
-    background: #161B22;
-    border: 1px solid #30363D;
-    border-radius: 12px;
-    padding: 18px 16px;
-    text-align: center;
+.masthead .kicker {
+    margin: 0 0 6px;
+    color: #5c5852;
+    font-size: 0.75rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
 }
-.kpi-label { font-size: 0.75rem; color: #8B949E; margin-bottom: 6px; }
-.kpi-value { font-size: 1.6rem; font-weight: 700; }
-.kpi-sub   { font-size: 0.75rem; color: #8B949E; margin-top: 4px; }
-.pos { color: #3FB950; }
-.neg { color: #F85149; }
-.neu { color: #58A6FF; }
+.masthead h1 {
+    margin: 0;
+    font-size: 2rem;
+    font-weight: 560;
+    letter-spacing: -0.02em;
+    color: #1c1917;
+}
+.masthead p { margin: 8px 0 0; color: #5c5852; }
 
-/* 指標表格美化 */
-div[data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
-
-/* 分隔線 */
-hr { border-color: #30363D; }
+.kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px 20px;
+    margin: 4px 0 24px;
+}
+.kpi-card { border-top: 1px solid rgba(28, 25, 23, 0.16); padding: 10px 0 2px; }
+.kpi-label { font-size: 0.78rem; color: #5c5852; }
+.kpi-value { font-size: 1.45rem; font-weight: 560; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.kpi-sub { font-size: 0.75rem; color: #5c5852; margin-top: 2px; }
+.pos { color: #1d6b45; }
+.neg { color: #8d3b3b; }
+.neu { color: #1c1917; }
+hr { border-color: rgba(28, 25, 23, 0.16); }
+div[data-testid="stAlertContainer"] {
+    background-color: #efece6 !important;
+    color: #1c1917 !important;
+    border-radius: 0 !important;
+    border-left: 3px solid #1f5f73 !important;
+}
+div[data-testid="stAlertContentInfo"],
+div[data-testid="stAlertContentInfo"] p {
+    color: #1c1917 !important;
+}
+.stAppDeployButton { display: none; }
+@media (max-width: 720px) {
+    .kpi-grid { grid-template-columns: 1fr 1fr; }
+    .masthead h1 { font-size: 1.6rem; }
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -105,12 +104,9 @@ STRATEGY_LIST = [
     "核心衛星 (Core-Satellite)",
 ]
 
-PLOTLY_THEME = "plotly_dark"
-COLOR_STRATEGY = "#58A6FF"
-COLOR_BENCHMARK = "#F0883E"
-COLOR_BUY = "#3FB950"
-COLOR_SELL = "#F85149"
-COLOR_DD = "rgba(248, 81, 73, 0.25)"
+
+def _draw_signal_chart(data, plot_trades) -> None:
+    st.plotly_chart(signal_figure(data, plot_trades), use_container_width=True)
 
 
 def sign_class(v: float, positive_good: bool = True) -> str:
@@ -147,56 +143,6 @@ def _fmt_params(params) -> str:
     if not params:
         return "不搜尋"
     return ", ".join(f"{key}={params[key]}" for key in sorted(params))
-
-
-def _draw_signal_chart(data, plot_trades) -> None:
-    fig_sig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True,
-        row_heights=[0.72, 0.28], vertical_spacing=0.04,
-    )
-    fig_sig.add_trace(
-        go.Scatter(
-            x=data.index, y=data["Close"],
-            name="收盤價", line=dict(color=COLOR_STRATEGY, width=1.5),
-        ),
-        row=1, col=1,
-    )
-    buys = plot_trades[plot_trades["action"] == "BUY"] if not plot_trades.empty else plot_trades
-    sells = plot_trades[plot_trades["action"] == "SELL"] if not plot_trades.empty else plot_trades
-    if not buys.empty:
-        fig_sig.add_trace(
-            go.Scatter(
-                x=buys["date"],
-                y=data["Close"].reindex(buys["date"]).values,
-                mode="markers", name="買入",
-                marker=dict(color=COLOR_BUY, size=12, symbol="triangle-up"),
-            ),
-            row=1, col=1,
-        )
-    if not sells.empty:
-        fig_sig.add_trace(
-            go.Scatter(
-                x=sells["date"],
-                y=data["Close"].reindex(sells["date"]).values,
-                mode="markers", name="賣出",
-                marker=dict(color=COLOR_SELL, size=12, symbol="triangle-down"),
-            ),
-            row=1, col=1,
-        )
-    if "Volume" in data.columns:
-        fig_sig.add_trace(
-            go.Bar(
-                x=data.index, y=data["Volume"],
-                name="成交量", marker_color="rgba(88,166,255,0.3)",
-            ),
-            row=2, col=1,
-        )
-    fig_sig.update_layout(
-        template=PLOTLY_THEME, height=520,
-        legend=dict(orientation="h", y=1.04),
-        margin=dict(t=40, b=40),
-    )
-    st.plotly_chart(fig_sig, use_container_width=True)
 
 
 def _benchmark_symbol(text, tickers) -> str:
@@ -262,7 +208,7 @@ def _kpi_html(metrics_raw: dict) -> str:
     return (
         '<div class="kpi-grid">'
         + kpi_card("總報酬率", f"{tr:.2%}", f"CAGR {cg:.2%}", sign_class(tr))
-        + kpi_card("夏普比率", f"{sh:.2f}", ">1 佳  >2 優秀", sign_class(sh))
+        + kpi_card("夏普比率", f"{sh:.2f}", "報酬相對波動", sign_class(sh))
         + kpi_card("最大回撤", f"{md:.2%}", f"Calmar {metrics_raw['calmar']:.2f}", sign_class(md, False))
         + kpi_card("年化報酬", f"{cg:.2%}", "", sign_class(cg))
         + kpi_card("勝率", f"{wr:.1%}", f"獲利/虧損 {metrics_raw['win_loss_ratio']:.2f}x", sign_class(wr - 0.5))
@@ -447,20 +393,20 @@ with st.sidebar:
     st.markdown("## 回測設定")
     st.markdown("---")
 
-    st.markdown("### 商品池設定 (Stock Universe)")
+    st.markdown("### 標的")
     universe_str = st.text_area(
-        "交易標的 (用逗號分隔)",
+        "代碼，逗號分開",
         value="AAPL, MSFT, GOOGL, AMZN, META, TSLA, NVDA",
         help="例如：AAPL, MSFT, SPY",
     )
     universe_list = [s.strip().upper() for s in universe_str.split(",") if s.strip()]
     benchmark = st.text_input(
-        "基準指數",
+        "對照的指數",
         value="SPY",
         help="買進持有這檔，畫在淨值旁邊。留空則台股用 0050.TW，其餘用 SPY。",
     )
 
-    st.markdown("### 🎯 基本面濾網 (Fundamentals)")
+    st.markdown("### 基本面條件")
     st.caption(
         "歷史回測用起始日當時已公開的財報，不用今天的快照。"
         "免費的 Yahoo 季報大約只有近幾季，更早的 ROE、營收成長常常是空值。"
@@ -480,7 +426,7 @@ with st.sidebar:
         pe_max = roe_min = rev_growth_min = mcap_min_b = None
 
     # ── Factor Scoring System ──────────────────────────────
-    st.markdown("### 🏆 因子評分系統 (Factor Scoring)")
+    st.markdown("### 因子評分")
     use_factor_scoring = st.checkbox("啟用因子評分（選出 Top N 股票）", value=False)
     if use_factor_scoring:
         with st.expander("選擇因子與權重", expanded=True):
@@ -677,11 +623,11 @@ with st.sidebar:
         }
         st.caption("70/30 這類比例只在一開始切資金。之後兩袖各自漲跌，不拉回，也沒有優化器。")
 
-    st.markdown("### 樣本外驗證")
+    st.markdown("### 分段檢驗")
     use_walk_forward = st.checkbox(
-        "Walk-forward 驗證",
+        "先用一段選參數，再用下一段看結果",
         value=False,
-        help="關掉時維持原本的整段回測。打開後只報告滾動測試窗，不把整段樣本內的淨值當結果。",
+        help="關掉時跑整段。打開後只報告後面沒拿來選參數的結果。",
     )
     if use_walk_forward:
         train_months = int(
@@ -741,9 +687,10 @@ with st.sidebar:
 # ──────────────────────────────────────────────
 st.markdown(
     """
-<div class="hero">
-  <h1>量化金融回測系統</h1>
-  <p>Leo project</p>
+<div class="masthead">
+  <p class="kicker">研究</p>
+  <h1>回測</h1>
+  <p>左邊選標的和策略，按開始。結果會畫出淨值與回撤。</p>
 </div>
 """,
     unsafe_allow_html=True,
@@ -753,39 +700,39 @@ st.markdown(
 # 未執行時顯示說明
 # ──────────────────────────────────────────────
 if not run_btn:
-    st.info("請在左側設定回測參數，然後點擊「開始回測」")
+    st.info("在左邊選好標的和策略，再按「開始回測」。")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         st.markdown(
-            "**🇺🇸 美股 / ETF**\n"
-            "- `SPY` — S&P 500 ETF\n"
-            "- `QQQ` — Nasdaq ETF\n"
+            "**美股**\n"
+            "- `SPY` S&P 500\n"
+            "- `QQQ` Nasdaq\n"
             "- `AAPL` `MSFT` `GOOGL`\n"
             "- `GLD` `TLT` `VTI`"
         )
     with c2:
         st.markdown(
             "**指數**\n"
-            "- `^GSPC` — S&P 500\n"
-            "- `^IXIC` — Nasdaq\n"
-            "- `^DJI` — 道瓊\n"
-            "- `^N225` — 日經"
+            "- `^GSPC` S&P 500\n"
+            "- `^IXIC` Nasdaq\n"
+            "- `^DJI` 道瓊\n"
+            "- `^N225` 日經"
         )
     with c3:
         st.markdown(
             "**台股**\n"
-            "- `0050.TW` — 台灣 50\n"
-            "- `0056.TW` — 高股息\n"
-            "- `2330.TW` — 台積電\n"
-            "- `2317.TW` — 鴻海"
+            "- `0050.TW` 台灣 50\n"
+            "- `0056.TW` 高股息\n"
+            "- `2330.TW` 台積電\n"
+            "- `2317.TW` 鴻海"
         )
     with c4:
         st.markdown(
             "**加密貨幣**\n"
-            "- `BTC-USD` — 比特幣\n"
-            "- `ETH-USD` — 以太幣\n"
-            "- `SOL-USD` — Solana\n"
-            "- `BNB-USD` — BNB"
+            "- `BTC-USD` 比特幣\n"
+            "- `ETH-USD` 以太幣\n"
+            "- `SOL-USD` Solana\n"
+            "- `BNB-USD` BNB"
         )
     st.stop()
 
@@ -869,7 +816,7 @@ if needs_fundamentals:
         )
         filtered_symbols = filtered_df["symbol"].tolist()
 
-        st.markdown("### 📊 基本面篩選結果")
+        st.markdown("### 篩選結果")
         st.dataframe(filtered_df, use_container_width=True)
 else:
     df_fun = None
@@ -901,28 +848,8 @@ if (not owns_cross_section) and use_factor_scoring and active_factors:
         filtered_symbols = ranked_df["symbol"].tolist()
 
         # ── Visualisation: Factor Distribution ─────────────────
-        st.markdown("### 🏆 因子評分排名")
-        # Score bar chart (go is already imported at the top of the file)
-        fig_score = go.Figure(
-            go.Bar(
-                x=ranked_df["symbol"],
-                y=ranked_df["Composite_Score"],
-                marker_color=[
-                    COLOR_BUY if v >= 0 else COLOR_SELL
-                    for v in ranked_df["Composite_Score"]
-                ],
-                text=[f"{v:.2f}" for v in ranked_df["Composite_Score"]],
-                textposition="outside",
-            )
-        )
-        fig_score.update_layout(
-            title="Top N 股票綜合因子分數",
-            xaxis_title="股票代號",
-            yaxis_title="Composite Score",
-            template=PLOTLY_THEME,
-            height=320,
-            margin=dict(t=50, b=40),
-        )
+        st.markdown("### 因子排名")
+        fig_score = score_figure(ranked_df["symbol"], ranked_df["Composite_Score"], title="綜合分數")
         st.plotly_chart(fig_score, use_container_width=True)
 
         # Detail table — show factor z-scores
@@ -1016,7 +943,7 @@ vl = metrics_raw["annual_vol"]
 cards_html = (
     '<div class="kpi-grid">'
     + kpi_card("總報酬率", f"{tr:.2%}", f"CAGR {cg:.2%}", sign_class(tr))
-    + kpi_card("夏普比率", f"{sh:.2f}", ">1 佳  >2 優秀", sign_class(sh))
+    + kpi_card("夏普比率", f"{sh:.2f}", "報酬相對波動", sign_class(sh))
     + kpi_card("最大回撤", f"{md:.2%}", f"Calmar {metrics_raw['calmar']:.2f}", sign_class(md, False))
     + kpi_card("年化報酬", f"{cg:.2%}", "", sign_class(cg))
     + kpi_card("勝率", f"{wr:.1%}", f"獲利/虧損 {metrics_raw['win_loss_ratio']:.2f}x", sign_class(wr - 0.5))
@@ -1039,29 +966,8 @@ tab1, tab2, tab3, tab4 = st.tabs(
 with tab1:
     st.plotly_chart(research.equity_figure, use_container_width=True)
     st.plotly_chart(research.drawdown_figure, use_container_width=True)
-
-    # ── 年度報酬條形圖 ──
     if not annual_ret.empty:
-        colors = [COLOR_BUY if v >= 0 else COLOR_SELL for v in annual_ret.values]
-        fig_ann = go.Figure(
-            go.Bar(
-                x=annual_ret.index.year.astype(str),
-                y=annual_ret.values * 100,
-                marker_color=colors,
-                text=[f"{v*100:.1f}%" for v in annual_ret.values],
-                textposition="outside",
-            )
-        )
-        fig_ann.update_layout(
-            title="年度報酬率",
-            xaxis_title="年份",
-            yaxis_title="報酬率 (%)",
-            template=PLOTLY_THEME,
-            height=300,
-            margin=dict(t=50, b=40),
-        )
-        fig_ann.add_hline(y=0, line_color="#8B949E", line_width=1)
-        st.plotly_chart(fig_ann, use_container_width=True)
+        st.plotly_chart(annual_returns_figure(annual_ret), use_container_width=True)
 
 # ══════════════════════════════════════════════
 # TAB 2 — 詳細分析
@@ -1077,65 +983,16 @@ with tab2:
         st.dataframe(df_metrics, use_container_width=True, hide_index=True, height=580)
 
     with right:
-        # 月度熱力圖
         if not monthly_ret.empty:
-            month_labels = ["1月", "2月", "3月", "4月", "5月", "6月",
-                            "7月", "8月", "9月", "10月", "11月", "12月"]
-            z_vals = monthly_ret.values * 100
-            text_vals = np.where(
-                np.isnan(z_vals), "", np.round(z_vals, 1).astype(str) + "%"
-            )
-            fig_heat = go.Figure(
-                go.Heatmap(
-                    z=z_vals,
-                    x=month_labels,
-                    y=monthly_ret.index.astype(str),
-                    colorscale=[[0, "#F85149"], [0.5, "#21262D"], [1, "#3FB950"]],
-                    zmid=0,
-                    text=text_vals,
-                    texttemplate="%{text}",
-                    showscale=True,
-                    colorbar=dict(title="報酬率 (%)"),
-                )
-            )
-            fig_heat.update_layout(
-                title="月度報酬率熱力圖",
-                template=PLOTLY_THEME,
-                height=340,
-                margin=dict(t=50, b=20),
-            )
-            st.plotly_chart(fig_heat, use_container_width=True)
-
-        # 報酬分布
-        st.markdown("#### 日報酬率分布")
-        r_clean = returns.replace([np.inf, -np.inf], np.nan).dropna() * 100
-        fig_dist = go.Figure()
-        fig_dist.add_trace(
-            go.Histogram(
-                x=r_clean,
-                nbinsx=60,
-                name="日報酬率",
-                marker_color=COLOR_STRATEGY,
-                opacity=0.7,
-            )
+            st.plotly_chart(monthly_returns_figure(monthly_ret), use_container_width=True)
+        st.plotly_chart(
+            returns_histogram(
+                returns,
+                title="日報酬分布",
+                marks=((metrics_raw["var_95"] * 100, "一日最差 5%"),),
+            ),
+            use_container_width=True,
         )
-        var95_pct = metrics_raw["var_95"] * 100
-        fig_dist.add_vline(
-            x=var95_pct,
-            line_dash="dash",
-            line_color=COLOR_SELL,
-            annotation_text=f"VaR 95%: {var95_pct:.2f}%",
-            annotation_position="top left",
-        )
-        fig_dist.update_layout(
-            xaxis_title="日報酬率 (%)",
-            yaxis_title="頻率",
-            template=PLOTLY_THEME,
-            height=280,
-            margin=dict(t=30, b=40),
-            showlegend=False,
-        )
-        st.plotly_chart(fig_dist, use_container_width=True)
 
     st.markdown("#### 滾動夏普比率 (252 天)")
     st.plotly_chart(research.rolling_sharpe_figure, use_container_width=True)
@@ -1147,64 +1004,22 @@ with tab3:
     r3a, r3b = st.columns(2)
 
     with r3a:
-        # VaR 圖
-        r_pct = returns.replace([np.inf, -np.inf], np.nan).dropna() * 100
-        var95 = metrics_raw["var_95"] * 100
-        cvar95 = metrics_raw["cvar_95"] * 100
-        fig_var = go.Figure()
-        fig_var.add_trace(
-            go.Histogram(
-                x=r_pct, nbinsx=60,
-                marker_color=COLOR_STRATEGY, opacity=0.6, name="報酬分布",
-            )
+        st.plotly_chart(
+            returns_histogram(
+                returns,
+                title="一日損失",
+                marks=(
+                    (metrics_raw["var_95"] * 100, "最差 5%"),
+                    (metrics_raw["cvar_95"] * 100, "超過那條的平均"),
+                ),
+            ),
+            use_container_width=True,
         )
-        fig_var.add_vline(x=var95, line_dash="dash", line_color=COLOR_SELL,
-                          annotation_text=f"VaR 95%: {var95:.2f}%")
-        fig_var.add_vline(x=cvar95, line_dash="dash", line_color="#FF0000",
-                          annotation_text=f"CVaR 95%: {cvar95:.2f}%",
-                          annotation_position="bottom right")
-        fig_var.update_layout(
-            title="風險值 (VaR / CVaR) 分析",
-            xaxis_title="日報酬率 (%)", yaxis_title="頻率",
-            template=PLOTLY_THEME, height=360, margin=dict(t=50, b=40),
-        )
-        st.plotly_chart(fig_var, use_container_width=True)
 
     with r3b:
-        # 滾動波動率
-        roll_vol = returns.rolling(30).std() * np.sqrt(252) * 100
-        fig_vol = go.Figure()
-        fig_vol.add_trace(
-            go.Scatter(
-                x=roll_vol.index, y=roll_vol,
-                name="30 天滾動波動率",
-                line=dict(color=COLOR_BENCHMARK, width=2),
-                fill="tozeroy", fillcolor="rgba(240,136,62,0.12)",
-            )
-        )
-        fig_vol.update_layout(
-            title="滾動年化波動率 (30 天)",
-            xaxis_title="日期", yaxis_title="年化波動率 (%)",
-            template=PLOTLY_THEME, height=360, margin=dict(t=50, b=40),
-        )
-        st.plotly_chart(fig_vol, use_container_width=True)
+        st.plotly_chart(rolling_volatility_figure(returns), use_container_width=True)
 
-    # 水下曲線（回撤持續期間）
-    fig_uw = go.Figure()
-    fig_uw.add_trace(
-        go.Scatter(
-            x=dd_pct.index, y=dd_pct,
-            name="水下期間",
-            line=dict(color=COLOR_SELL, width=1),
-            fill="tozeroy", fillcolor=COLOR_DD,
-        )
-    )
-    fig_uw.update_layout(
-        title="水下曲線（資金回撤持續期間）",
-        xaxis_title="日期", yaxis_title="回撤 (%)",
-        template=PLOTLY_THEME, height=260, margin=dict(t=50, b=40),
-    )
-    st.plotly_chart(fig_uw, use_container_width=True)
+    st.plotly_chart(drawdown_figure(equity_curve, "回撤持續多久"), use_container_width=True)
 
     # 風險摘要
     st.markdown("#### 風險指標摘要")
@@ -1281,7 +1096,7 @@ with tab4:
         td.columns = headers
 
         def highlight_action(row):
-            color = "#1A3A1A" if row["動作"] == "BUY" else "#3A1A1A"
+            color = "#e7f2eb" if row["動作"] == "BUY" else "#f6e8e6"
             return [f"background-color: {color}"] * len(row)
 
         st.dataframe(
@@ -1308,7 +1123,7 @@ with tab4:
 # ──────────────────────────────────────────────
 st.markdown("---")
 st.markdown(
-    "<p style='text-align:center;color:#8B949E;font-size:0.8rem;'>"
+    "<p style='color:#5c5852;font-size:0.85rem;'>"
     "資料來源：Yahoo Finance"
     "</p>",
     unsafe_allow_html=True,

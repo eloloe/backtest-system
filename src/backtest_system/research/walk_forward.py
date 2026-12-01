@@ -55,6 +55,7 @@ import plotly.graph_objects as go
 from backtest_system.engine.backtester import Backtester
 from backtest_system.fundamentals.pit import fetch_fundamentals_pit
 from backtest_system.research.metrics import calculate_metrics
+from backtest_system.research.theme import DRAWDOWN, DRAWDOWN_FILL, EQUITY, apply
 from backtest_system.research.multiple_testing import sharpe_pvalue, summarize_selection
 from backtest_system.fundamentals.screener import apply_factor_score, filter_stocks
 from backtest_system.strategies import BaseStrategy, build_strategy
@@ -162,9 +163,6 @@ DEFAULT_PARAM_GRIDS: dict[str, tuple[dict, ...]] = {
     ),
 }
 
-_COLOR_EQUITY = "#58A6FF"
-_COLOR_DRAWDOWN = "#F85149"
-_COLOR_DRAWDOWN_FILL = "rgba(248, 81, 73, 0.25)"
 
 ScreenFn = Callable[[pd.Timestamp, Sequence[str]], Sequence[str]]
 StrategyFactory = Callable[[Mapping], BaseStrategy]
@@ -631,20 +629,12 @@ def equity_figure(equity: pd.Series, title: str) -> go.Figure:
             x=equity.index,
             y=equity,
             name="淨值",
-            line=dict(color=_COLOR_EQUITY, width=2.5),
-            fill="tozeroy",
-            fillcolor="rgba(88,166,255,0.06)",
+            line=dict(color=EQUITY, width=1.75),
         )
     )
-    fig.update_layout(
-        title=title,
-        xaxis_title="日期",
-        yaxis_title="投資組合價值",
-        template="plotly_dark",
-        height=420,
-        margin=dict(t=60, b=40),
-    )
-    return fig
+    fig.update_layout(title=title, xaxis_title="日期", yaxis_title="帳戶價值", height=440)
+    fig.update_yaxes(tickformat=",.0f")
+    return apply(fig, height=440)
 
 
 def drawdown_figure(equity: pd.Series, title: str) -> go.Figure:
@@ -656,20 +646,13 @@ def drawdown_figure(equity: pd.Series, title: str) -> go.Figure:
             x=drawdown.index,
             y=drawdown,
             name="回撤",
-            line=dict(color=_COLOR_DRAWDOWN, width=1.5),
+            line=dict(color=DRAWDOWN, width=1.5),
             fill="tozeroy",
-            fillcolor=_COLOR_DRAWDOWN_FILL,
+            fillcolor=DRAWDOWN_FILL,
         )
     )
-    fig.update_layout(
-        title=title,
-        xaxis_title="日期",
-        yaxis_title="回撤 (%)",
-        template="plotly_dark",
-        height=240,
-        margin=dict(t=50, b=40),
-    )
-    return fig
+    fig.update_layout(title=title, xaxis_title="日期", yaxis_title="回撤 (%)", height=280)
+    return apply(fig, height=280)
 
 
 def _run_fold(

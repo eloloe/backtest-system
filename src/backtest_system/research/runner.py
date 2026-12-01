@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,14 @@ from backtest_system.research.baselines import (
 from backtest_system.engine.portfolio import prepare_frame, run_sleeve
 from backtest_system.research.metrics import calculate_annual_returns, calculate_metrics, calculate_monthly_returns
 from backtest_system.research.multiple_testing import summarize_selection
-from backtest_system.research.report import comparison_equity_figure, comparison_lines, rolling_sharpe_figure, write_report as _write_report
+from backtest_system.research.report import (
+    comparison_equity_figure,
+    comparison_lines,
+    reference_colors,
+    rolling_sharpe_figure,
+    write_report as _write_report,
+)
+from backtest_system.research.theme import BENCHMARK as _BENCH_COLOR
 from backtest_system.strategies import build_strategy, canonical_strategy
 from backtest_system.research.walk_forward import (
     default_param_grid,
@@ -416,7 +424,7 @@ def attach_crosscheck(result: ResearchResult):
             x=run.equity.index,
             y=run.equity,
             name=label,
-            line=dict(color="#79C0FF", width=2, dash="dash"),
+            line=dict(color=reference_colors()["crosscheck"], width=1.5, dash="dash"),
         )
     )
     state = "吻合" if run.report.ok else "分叉"
@@ -451,12 +459,26 @@ def attach_crosscheck(result: ResearchResult):
 
 
 def format_metrics(display: Mapping[str, str]) -> str:
-    """Plain table for the terminal. The same strings land in metrics.csv."""
+    """Plain table for the terminal. The same strings land in metrics.csv.
+
+    Width counts a full-width character as two columns, so the Chinese
+    labels line up in a terminal.
+    """
     if not display:
         return ""
-    width = max(len(str(key)) for key in display)
-    lines = [f"{key:<{width}}  {display[key]}" for key in display]
+    width = max(_display_width(str(key)) for key in display)
+    lines = []
+    for key in display:
+        pad = width - _display_width(str(key))
+        lines.append(f"{key}{' ' * pad}  {display[key]}")
     return "\n".join(lines)
+
+
+def _display_width(text: str) -> int:
+    width = 0
+    for char in text:
+        width += 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+    return width
 
 
 def _run_walk(config, key, prices, symbols, bench_returns, benchmark_close, fundamentals_loader, notes):
@@ -580,7 +602,7 @@ def _pack(
                 x=aligned.index,
                 y=aligned,
                 name=config.benchmark or "基準",
-                line=dict(color="#F0883E", width=2, dash="dash"),
+                line=dict(color=_BENCH_COLOR, width=1.5, dash="dash"),
             )
         )
     chart_symbol = None
@@ -680,7 +702,7 @@ def _overlay(result: ResearchResult, prices, benchmark_close, strategy) -> Resea
                     "策略淨值含成本。"
                 ),
             }
-            extras.append((f"{label} 買進持有", curve, "dash", "#F0883E"))
+            extras.append((f"{label} 買進持有", curve, "dash", reference_colors()["benchmark"]))
             result.benchmark_equity = curve
     elif label:
         result.notes.append(f"這次的價格裡沒有 {label}，基準買進持有先空著。")
@@ -721,7 +743,7 @@ def _overlay(result: ResearchResult, prices, benchmark_close, strategy) -> Resea
     comparison["noise"] = noise.as_dict()
     if noise.equity is not None and not noise.degenerate:
         name = "隨機進場" if noise.kind == "random_entry" else "打亂標籤"
-        extras.append((name, noise.equity, "dot", "#8B949E"))
+        extras.append((name, noise.equity, "dot", reference_colors()["noise"]))
     result.comparison = comparison
     title = "淨值"
     if result.equity_figure is not None and result.equity_figure.layout.title.text:
