@@ -94,18 +94,18 @@ def submission_checks(
     """
     sharpe = float(metrics["sharpe"])
     checks = [
-        _cmp("sharpe", "Sharpe > 1.25", sharpe, 1.25, above=True),
-        _cmp("fitness", "Fitness > 1", float(metrics["fitness"]), 1.0, above=True),
+        _cmp("sharpe", "夏普值 > 1.25", sharpe, 1.25, above=True),
+        _cmp("fitness", "適應度 > 1", float(metrics["fitness"]), 1.0, above=True),
         _band(
             "turnover",
-            "Turnover between 1% and 70%",
+            "週轉率 1%–70%",
             float(metrics["turnover"]),
             0.01,
             0.70,
         ),
         Check(
             "max_weight",
-            "Max weight < 10%",
+            "權重 < 10%",
             bool(np.isfinite(metrics["max_weight"]) and float(metrics["max_weight"]) < 0.10),
             _num(metrics["max_weight"], pct=True),
         ),
@@ -222,42 +222,29 @@ def _band(code, label, value, lo, hi) -> Check:
 
 
 def _subuniverse(full, sub, sub_size, univ_size) -> Check:
-    label = "Sub-universe Sharpe"
+    label = "子集夏普值"
     if univ_size < 4 or sub is None:
-        return Check(
-            "sub_universe",
-            label,
-            False,
-            "need at least 4 names to split a liquid subset",
-        )
+        return Check("sub_universe", label, False, "少於 4 檔")
     if not np.isfinite(full) or full <= 0:
-        return Check(
-            "sub_universe",
-            label,
-            False,
-            f"full Sharpe {_num(full)} is not positive, so the subset test does not apply",
-        )
+        return Check("sub_universe", label, False, _num(full))
     hurdle = subuniverse_hurdle(full, sub_size, univ_size)
     passed = subuniverse_passes(sub, full, sub_size, univ_size)
-    detail = (
-        f"subset Sharpe {_num(sub)} vs hurdle {_num(hurdle)} "
-        f"({sub_size}/{univ_size} names)"
-    )
+    detail = f"{_num(sub)} / {_num(hurdle)}"
     return Check("sub_universe", label, passed, detail)
 
 
 def _self_corr(sharpe, pairs, pool_empty) -> Check:
-    label = "Self-correlation < 0.7, or Sharpe 10% higher"
+    label = "自相關 < 0.7"
     if pool_empty:
-        return Check("self_correlation", label, True, "pool is empty, nothing to compare")
+        return Check("self_correlation", label, True, "無")
     finite = [(name, corr, other) for name, corr, other in pairs if np.isfinite(corr)]
     if not finite:
-        return Check("self_correlation", label, True, "no overlapping pool pnl")
+        return Check("self_correlation", label, True, "無")
     worst = max(finite, key=lambda item: item[1])
     passed = self_correlation_passes(sharpe, [(corr, other) for _n, corr, other in finite])
-    detail = f"highest correlation {_num(worst[1])} vs {worst[0]}"
+    detail = f"{_num(worst[1])}  {worst[0]}"
     if worst[1] >= 0.7:
-        detail += f"; need Sharpe {_num(1.1 * worst[2])}, have {_num(sharpe)}"
+        detail += f"  {_num(sharpe)} / {_num(1.1 * worst[2])}"
     return Check("self_correlation", label, passed, detail)
 
 

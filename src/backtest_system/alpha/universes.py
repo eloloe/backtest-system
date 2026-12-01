@@ -1,270 +1,271 @@
-"""Static research universes.
+"""Source lists and a liquidity cut that moves with the data.
 
-These lists are a current large-cap snapshot, ordered roughly from the
-larger names toward the smaller ones. They are not historical index
-membership. Sector and industry are a coarse hand label so a group
-neutralization has something to subtract. This snapshot has no finer
-sub-industry cut, so that column repeats the industry.
-
-A CSV at ``data/universes/{region}_{universe}.csv`` with columns
-``symbol,sector,industry,subindustry`` replaces the matching bundled list.
+US names come from the current S&P 500 table. Taiwan names come from the
+current TWSE listed-company file. Both are cached on disk. A top-N
+universe then keeps the N names with the highest 20-day average dollar
+volume, and that ranking is redone at each month-end or quarter-end.
 """
 
 from __future__ import annotations
 
+import io
+import json
+import os
+import time
+import urllib.request
 from pathlib import Path
 
-# symbol, sector, industry. Sub-industry is filled from industry.
-_US: tuple[tuple[str, str, str], ...] = (
-    ("AAPL", "Technology", "Hardware"),
-    ("MSFT", "Technology", "Software"),
-    ("NVDA", "Technology", "Semiconductors"),
-    ("AMZN", "Consumer Discretionary", "Internet Retail"),
-    ("GOOGL", "Communication Services", "Interactive Media"),
-    ("META", "Communication Services", "Interactive Media"),
-    ("BRK-B", "Financials", "Multi-Sector Holdings"),
-    ("TSLA", "Consumer Discretionary", "Automobiles"),
-    ("AVGO", "Technology", "Semiconductors"),
-    ("LLY", "Health Care", "Pharmaceuticals"),
-    ("JPM", "Financials", "Banks"),
-    ("UNH", "Health Care", "Managed Care"),
-    ("XOM", "Energy", "Integrated Oil"),
-    ("V", "Financials", "Payments"),
-    ("MA", "Financials", "Payments"),
-    ("JNJ", "Health Care", "Pharmaceuticals"),
-    ("COST", "Consumer Staples", "Staples Retail"),
-    ("HD", "Consumer Discretionary", "Specialty Retail"),
-    ("PG", "Consumer Staples", "Household Products"),
-    ("NFLX", "Communication Services", "Entertainment"),
-    ("BAC", "Financials", "Banks"),
-    ("KO", "Consumer Staples", "Beverages"),
-    ("CRM", "Technology", "Software"),
-    ("WMT", "Consumer Staples", "Staples Retail"),
-    ("CVX", "Energy", "Integrated Oil"),
-    ("ABBV", "Health Care", "Pharmaceuticals"),
-    ("PEP", "Consumer Staples", "Beverages"),
-    ("MRK", "Health Care", "Pharmaceuticals"),
-    ("AMD", "Technology", "Semiconductors"),
-    ("CSCO", "Technology", "Communications Equipment"),
-    ("ORCL", "Technology", "Software"),
-    ("ADBE", "Technology", "Software"),
-    ("WFC", "Financials", "Banks"),
-    ("GS", "Financials", "Capital Markets"),
-    ("MS", "Financials", "Capital Markets"),
-    ("AXP", "Financials", "Consumer Finance"),
-    ("CAT", "Industrials", "Machinery"),
-    ("GE", "Industrials", "Industrial Conglomerates"),
-    ("IBM", "Technology", "IT Services"),
-    ("INTC", "Technology", "Semiconductors"),
-    ("QCOM", "Technology", "Semiconductors"),
-    ("TXN", "Technology", "Semiconductors"),
-    ("AMAT", "Technology", "Semiconductor Equipment"),
-    ("INTU", "Technology", "Software"),
-    ("NOW", "Technology", "Software"),
-    ("AMGN", "Health Care", "Biotechnology"),
-    ("TMO", "Health Care", "Life Sciences Tools"),
-    ("ABT", "Health Care", "Health Care Equipment"),
-    ("DHR", "Health Care", "Health Care Equipment"),
-    ("PFE", "Health Care", "Pharmaceuticals"),
-    ("UNP", "Industrials", "Railroads"),
-    ("HON", "Industrials", "Industrial Conglomerates"),
-    ("UPS", "Industrials", "Air Freight"),
-    ("BA", "Industrials", "Aerospace"),
-    ("LMT", "Industrials", "Aerospace"),
-    ("DE", "Industrials", "Machinery"),
-    ("NEE", "Utilities", "Electric Utilities"),
-    ("DUK", "Utilities", "Electric Utilities"),
-    ("SO", "Utilities", "Electric Utilities"),
-    ("LIN", "Materials", "Industrial Gases"),
-    ("SHW", "Materials", "Specialty Chemicals"),
-    ("AMT", "Real Estate", "Telecom REITs"),
-    ("PLD", "Real Estate", "Industrial REITs"),
-    ("SPG", "Real Estate", "Retail REITs"),
-    ("DIS", "Communication Services", "Entertainment"),
-    ("CMCSA", "Communication Services", "Media"),
-    ("T", "Communication Services", "Telecom"),
-    ("VZ", "Communication Services", "Telecom"),
-    ("TMUS", "Communication Services", "Telecom"),
-    ("MCD", "Consumer Discretionary", "Restaurants"),
-    ("NKE", "Consumer Discretionary", "Textiles Apparel"),
-    ("SBUX", "Consumer Discretionary", "Restaurants"),
-    ("LOW", "Consumer Discretionary", "Specialty Retail"),
-    ("BKNG", "Consumer Discretionary", "Hotels"),
-    ("BLK", "Financials", "Asset Management"),
-    ("C", "Financials", "Banks"),
-    ("SCHW", "Financials", "Capital Markets"),
-    ("COP", "Energy", "Oil Exploration"),
-    ("SLB", "Energy", "Oil Services"),
-    ("PM", "Consumer Staples", "Tobacco"),
-    ("MDLZ", "Consumer Staples", "Food"),
-    ("ADI", "Technology", "Semiconductors"),
-    ("LRCX", "Technology", "Semiconductor Equipment"),
-    ("MU", "Technology", "Semiconductors"),
-    ("KLAC", "Technology", "Semiconductor Equipment"),
-    ("PANW", "Technology", "Software"),
-    ("SNPS", "Technology", "Software"),
-    ("CDNS", "Technology", "Software"),
-    ("GILD", "Health Care", "Biotechnology"),
-    ("CVS", "Health Care", "Health Care Services"),
-    ("MDT", "Health Care", "Health Care Equipment"),
-    ("ISRG", "Health Care", "Health Care Equipment"),
-    ("RTX", "Industrials", "Aerospace"),
-    ("ETN", "Industrials", "Electrical Equipment"),
-    ("SPGI", "Financials", "Financial Data"),
-    ("CB", "Financials", "Insurance"),
-    ("PGR", "Financials", "Insurance"),
-    ("MMC", "Financials", "Insurance Brokers"),
-    ("EOG", "Energy", "Oil Exploration"),
-    ("MPC", "Energy", "Refining"),
-    ("CL", "Consumer Staples", "Household Products"),
-    ("MO", "Consumer Staples", "Tobacco"),
-    ("APD", "Materials", "Industrial Gases"),
-    ("FCX", "Materials", "Metals"),
-    ("EQIX", "Real Estate", "Data Center REITs"),
-    ("ACN", "Technology", "IT Services"),
-    ("PYPL", "Financials", "Payments"),
-    ("USB", "Financials", "Banks"),
-    ("PNC", "Financials", "Banks"),
-    ("AEP", "Utilities", "Electric Utilities"),
-    ("TGT", "Consumer Discretionary", "Specialty Retail"),
-    ("GM", "Consumer Discretionary", "Automobiles"),
-    ("F", "Consumer Discretionary", "Automobiles"),
-)
+import numpy as np
+import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
-_TW: tuple[tuple[str, str, str], ...] = (
-    ("2330.TW", "Technology", "Semiconductors"),
-    ("2317.TW", "Technology", "Electronic Manufacturing"),
-    ("2454.TW", "Technology", "Semiconductors"),
-    ("2308.TW", "Technology", "Electronic Equipment"),
-    ("2382.TW", "Technology", "Electronic Manufacturing"),
-    ("2881.TW", "Financials", "Insurance"),
-    ("2882.TW", "Financials", "Insurance"),
-    ("2412.TW", "Communication Services", "Telecom"),
-    ("2303.TW", "Technology", "Semiconductors"),
-    ("3711.TW", "Technology", "Semiconductors"),
-    ("2891.TW", "Financials", "Banks"),
-    ("2886.TW", "Financials", "Banks"),
-    ("1301.TW", "Materials", "Chemicals"),
-    ("1303.TW", "Materials", "Chemicals"),
-    ("2002.TW", "Materials", "Steel"),
-    ("3008.TW", "Technology", "Optical Components"),
-    ("2357.TW", "Technology", "Computers"),
-    ("2395.TW", "Technology", "Electronic Equipment"),
-    ("3034.TW", "Technology", "Semiconductors"),
-    ("2379.TW", "Technology", "Semiconductors"),
-    ("5871.TW", "Financials", "Leasing"),
-    ("2884.TW", "Financials", "Banks"),
-    ("2885.TW", "Financials", "Brokers"),
-    ("2892.TW", "Financials", "Banks"),
-    ("6505.TW", "Materials", "Chemicals"),
-    ("1326.TW", "Materials", "Chemicals"),
-    ("1101.TW", "Materials", "Cement"),
-    ("2912.TW", "Consumer Staples", "Food Retail"),
-    ("1216.TW", "Consumer Staples", "Food"),
-    ("2207.TW", "Consumer Discretionary", "Automobiles"),
-    ("9910.TW", "Consumer Discretionary", "Footwear"),
-    ("2603.TW", "Industrials", "Marine"),
-    ("2609.TW", "Industrials", "Marine"),
-    ("2615.TW", "Industrials", "Marine"),
-    ("3045.TW", "Communication Services", "Telecom"),
-    ("4904.TW", "Communication Services", "Telecom"),
-)
+_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+_TWSE_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
+_USER_AGENT = "Mozilla/5.0 (compatible; backtest-system/1.0)"
+_MAX_AGE_SECONDS = 7 * 24 * 3600
+_RANK_WINDOW = 20
 
-_SIZES = {
+# TWSE 產業別代碼.
+_TW_INDUSTRY = {
+    "01": "水泥",
+    "02": "食品",
+    "03": "塑膠",
+    "04": "紡織纖維",
+    "05": "電機機械",
+    "06": "電器電纜",
+    "08": "玻璃陶瓷",
+    "09": "造紙",
+    "10": "鋼鐵",
+    "11": "橡膠",
+    "12": "汽車",
+    "14": "建材營造",
+    "15": "航運",
+    "16": "觀光餐旅",
+    "17": "金融保險",
+    "18": "貿易百貨",
+    "20": "其他",
+    "21": "化學",
+    "22": "生技醫療",
+    "23": "油電燃氣",
+    "24": "半導體",
+    "25": "電腦及週邊",
+    "26": "光電",
+    "27": "通信網路",
+    "28": "電子零組件",
+    "29": "電子通路",
+    "30": "資訊服務",
+    "31": "其他電子",
+    "32": "文化創意",
+    "33": "農業科技",
+    "34": "電子商務",
+    "35": "綠能環保",
+    "36": "數位雲端",
+    "37": "運動休閒",
+    "38": "居家生活",
+    "91": "其他",
+}
+_TW_ELECTRONICS = {"24", "25", "26", "27", "28", "29", "30", "31", "35", "36"}
+
+_COUNTS = {
     "top30": 30,
     "top50": 50,
     "top100": 100,
     "top500": 500,
-    "liquid": 50,
     "tw50": 50,
-    "tw": 50,
+    "tw150": 150,
+    "tw200": 200,
+    "tw": 200,
 }
 
 
 class UniverseError(ValueError):
-    """The region or the universe name is not one this snapshot knows."""
+    """The region, the universe name, or the constituent list is unusable."""
 
 
-def bundled_count(region: str) -> int:
-    return len(_table(region))
+def universe_size(region: str, universe: str) -> int:
+    region_key = _region(region)
+    name = universe.strip().lower()
+    if name == "liquid":
+        return 200 if region_key == "tw" else 500
+    if name not in _COUNTS:
+        known = ", ".join(sorted([* _COUNTS, "liquid"]))
+        raise UniverseError(f"unknown universe {universe!r}. Expected one of: {known}.")
+    return _COUNTS[name]
 
 
 def resolve_universe(region: str, universe: str, symbols: list[str] | None = None):
-    """Rows of (symbol, sector, industry, subindustry).
+    """Source rows and how many liquid names to keep.
 
-    An explicit symbol list wins. Names that are not in the snapshot are
-    labeled Unclassified so the run can still neutralize the rest.
+    The second value is None when the caller already listed the names
+    (or pointed at a CSV). Those rows are the universe on every day.
     """
     region_key = _region(region)
     if symbols:
         rows = []
         for raw in symbols:
-            symbol = _clean_symbol(raw)
+            symbol = _clean_symbol(raw, region_key if raw.strip().upper().endswith((".TW", ".TWO")) else None)
             if not symbol:
                 continue
-            rows.append(_row_for(symbol))
+            rows.append(_row_for_symbol(symbol))
         if not rows:
             raise UniverseError("symbol list is empty")
-        return rows, [f"using {len(rows)} listed symbols"]
+        return rows, None
 
     custom = _read_csv(region_key, universe)
-    notes = []
     if custom is not None:
-        notes.append(f"universe file {custom[1].name} replaced the bundled list")
-        return custom[0], notes
+        return custom, None
 
-    table = _table(region_key)
-    name = universe.strip().lower()
-    if name not in _SIZES:
-        known = ", ".join(sorted(_SIZES))
-        raise UniverseError(f"unknown universe {universe!r}. Expected one of: {known}.")
-    if region_key == "tw" and name in {"top500", "top100"}:
-        notes.append(
-            f"the bundled Taiwan snapshot has {len(table)} names, so {name} uses all of them"
-        )
-    wanted = _SIZES[name]
-    chosen = table[:wanted]
-    if len(chosen) < wanted:
-        notes.append(
-            f"bundled {region_key} snapshot has {len(table)} names, not a live membership of {wanted}"
-        )
-    return [_with_sub(item) for item in chosen], notes
+    return load_constituents(region_key), universe_size(region_key, universe)
 
 
 def currency_for(region: str) -> str:
     return "TWD" if _region(region) == "tw" else "USD"
 
 
-def _region(region: str) -> str:
-    key = region.strip().lower()
-    if key not in {"us", "tw"}:
-        raise UniverseError(f"region must be us or tw, got {region!r}")
-    return key
+def load_constituents(region: str) -> list[tuple[str, str, str, str]]:
+    """Current constituents, from the local cache when it is still fresh."""
+    region_key = _region(region)
+    path = _cache_path(region_key)
+    fresh = path.exists() and (time.time() - path.stat().st_mtime) < _MAX_AGE_SECONDS
+    if fresh:
+        return _read_constituent_file(path)
+    try:
+        rows = _fetch_constituents(region_key)
+    except Exception as exc:
+        if path.exists():
+            return _read_constituent_file(path)
+        raise UniverseError(f"讀不到成分股名單 ({region_key})") from exc
+    if len(rows) < 30:
+        if path.exists():
+            return _read_constituent_file(path)
+        raise UniverseError(f"成分股名單太短 ({region_key})")
+    _write_constituents(path, rows)
+    return rows
 
 
-def _table(region: str):
-    return _TW if region == "tw" else _US
+def parse_sp500_frame(frame: pd.DataFrame) -> list[tuple[str, str, str, str]]:
+    columns = {str(c).strip().lower(): c for c in frame.columns}
+    symbol_col = columns.get("symbol")
+    sector_col = columns.get("gics sector")
+    industry_col = columns.get("gics sub-industry")
+    if symbol_col is None:
+        raise UniverseError("S&P 500 table has no Symbol column")
+    rows = []
+    seen = set()
+    for _, rec in frame.iterrows():
+        symbol = _yahoo_us(rec[symbol_col])
+        if not symbol or symbol in seen:
+            continue
+        seen.add(symbol)
+        sector = _text(rec[sector_col]) if sector_col is not None else "Unclassified"
+        industry = _text(rec[industry_col]) if industry_col is not None else sector
+        rows.append((symbol, sector, industry, industry))
+    return rows
 
 
-def _with_sub(item: tuple[str, str, str]):
-    symbol, sector, industry = item
-    return symbol, sector, industry, industry
+def parse_twse_payload(payload) -> list[tuple[str, str, str, str]]:
+    rows = []
+    seen = set()
+    for rec in payload:
+        code = str(rec.get("公司代號", "")).strip()
+        if not (code.isdigit() and len(code) == 4):
+            continue
+        symbol = f"{code}.TW"
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+        industry_code = str(rec.get("產業別", "")).strip()
+        industry = _TW_INDUSTRY.get(industry_code, "其他")
+        sector = "電子" if industry_code in _TW_ELECTRONICS else ("金融" if industry_code == "17" else "其他")
+        rows.append((symbol, sector, industry, industry))
+    return rows
 
 
-def _row_for(symbol: str):
-    for table in (_US, _TW):
-        for item in table:
-            if item[0] == symbol:
-                return _with_sub(item)
-    return symbol, "Unclassified", "Unclassified", "Unclassified"
+def liquidity_mask(dollar_volume, dates, n: int, frequency: str = "M", window: int = _RANK_WINDOW) -> np.ndarray:
+    """True on the days a name is inside that period's top N.
+
+    The rank uses the 20-day average dollar volume known at the close of
+    the last session of the month or quarter, and that set is kept until
+    the next rebalance close.
+    """
+    dollar = np.asarray(dollar_volume, dtype=float)
+    if dollar.ndim != 2:
+        raise UniverseError("dollar volume must be a date by instrument matrix")
+    index = _naive_index(dates)
+    if len(index) != dollar.shape[0]:
+        raise UniverseError("dates and dollar volume have different lengths")
+    mask = np.zeros(dollar.shape, dtype=bool)
+    count = int(n)
+    if count < 1 or len(index) == 0:
+        return mask
+    adv = _rolling_mean(dollar, int(window))
+    periods = index.to_period(_frequency(frequency))
+    rebalance = set(pd.Series(np.arange(len(index)), index=periods).groupby(level=0).max().tolist())
+    current = None
+    for i in range(len(index)):
+        if i in rebalance:
+            current = _top(adv[i], count)
+        if current is not None:
+            mask[i] = current
+    return mask
 
 
-def _clean_symbol(symbol: str) -> str:
-    text = symbol.strip().upper()
-    if text.endswith(".TW") or text.endswith(".TWO"):
-        head, dot, tail = text.rpartition(".")
-        return f"{head}.{tail}"
-    return text
+def _rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
+    out = np.full(values.shape, np.nan, dtype=float)
+    if window < 1 or values.shape[0] < window:
+        return out
+    view = sliding_window_view(values, window_shape=window, axis=0)
+    finite = np.isfinite(view)
+    filled = np.where(finite, view, 0.0)
+    mean = filled.sum(axis=-1) / window
+    out[window - 1 :] = np.where(finite.all(axis=-1), mean, np.nan)
+    return out
+
+
+def _top(scores: np.ndarray, n: int) -> np.ndarray:
+    finite = np.isfinite(scores)
+    chosen = np.zeros(scores.shape, dtype=bool)
+    if not finite.any():
+        return chosen
+    rank_key = np.where(finite, scores, -np.inf)
+    order = np.argsort(-rank_key, kind="mergesort")
+    take = order[: min(n, int(finite.sum()))]
+    chosen[take] = True
+    chosen &= finite
+    return chosen
+
+
+def _fetch_constituents(region: str):
+    if region == "us":
+        html = _http_text(_SP500_URL)
+        tables = pd.read_html(io.StringIO(html))
+        if not tables:
+            raise UniverseError("S&P 500 page has no table")
+        return parse_sp500_frame(tables[0])
+    payload = json.loads(_http_text(_TWSE_URL))
+    return parse_twse_payload(payload)
+
+
+def _http_text(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8")
+
+
+def _cache_path(region: str) -> Path:
+    root = os.environ.get("BACKTEST_DATA_CACHE_DIR", "data_cache")
+    return Path(root) / "universes" / f"{region}_constituents.csv"
+
+
+def _read_constituent_file(path: Path):
+    frame = pd.read_csv(path)
+    return _rows_from_frame(frame, path)
+
+
+def _write_constituents(path: Path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(rows, columns=["symbol", "sector", "industry", "subindustry"])
+    frame.to_csv(path, index=False)
 
 
 def _read_csv(region: str, universe: str):
@@ -272,10 +273,12 @@ def _read_csv(region: str, universe: str):
     path = root / "data" / "universes" / f"{region}_{universe.strip().lower()}.csv"
     if not path.exists():
         return None
-    import pandas as pd
-
     frame = pd.read_csv(path)
-    columns = {c.lower(): c for c in frame.columns}
+    return _rows_from_frame(frame, path)
+
+
+def _rows_from_frame(frame: pd.DataFrame, path: Path):
+    columns = {str(c).lower(): c for c in frame.columns}
     if "symbol" not in columns:
         raise UniverseError(f"{path} needs a symbol column")
     rows = []
@@ -289,16 +292,70 @@ def _read_csv(region: str, universe: str):
         rows.append((symbol, sector, industry, sub))
     if not rows:
         raise UniverseError(f"{path} has no symbols")
-    return rows, path
+    return rows
 
 
-def _cell(rec, columns, name: str) -> str:
-    if name not in columns:
-        return "Unclassified"
-    value = rec[columns[name]]
-    if value is None:
+def _row_for_symbol(symbol: str):
+    for region in ("us", "tw"):
+        path = _cache_path(region)
+        if not path.exists():
+            continue
+        for row in _read_constituent_file(path):
+            if row[0] == symbol:
+                return row
+    return symbol, "Unclassified", "Unclassified", "Unclassified"
+
+
+def _region(region: str) -> str:
+    key = region.strip().lower()
+    if key not in {"us", "tw"}:
+        raise UniverseError(f"region must be us or tw, got {region!r}")
+    return key
+
+
+def _frequency(value: str) -> str:
+    key = str(value).strip().upper()
+    if key in {"M", "MONTH", "MONTHLY"}:
+        return "M"
+    if key in {"Q", "QUARTER", "QUARTERLY"}:
+        return "Q"
+    raise UniverseError("rank frequency must be M or Q")
+
+
+def _clean_symbol(symbol: str, region: str | None = None) -> str:
+    text = symbol.strip().upper()
+    if text.endswith(".TW") or text.endswith(".TWO"):
+        head, _dot, tail = text.rpartition(".")
+        return f"{head}.{tail}"
+    if region == "tw" and text.isdigit():
+        return f"{text}.TW"
+    return _yahoo_us(text)
+
+
+def _yahoo_us(symbol) -> str:
+    text = str(symbol).strip().upper().replace(".", "-")
+    if text in {"", "NAN", "NONE"}:
+        return ""
+    return text
+
+
+def _text(value) -> str:
+    if value is None or (isinstance(value, float) and np.isnan(value)):
         return "Unclassified"
     text = str(value).strip()
     if not text or text.lower() == "nan":
         return "Unclassified"
     return text
+
+
+def _cell(rec, columns, name: str) -> str:
+    if name not in columns:
+        return "Unclassified"
+    return _text(rec[columns[name]])
+
+
+def _naive_index(values) -> pd.DatetimeIndex:
+    index = pd.DatetimeIndex(pd.to_datetime(values))
+    if index.tz is not None:
+        index = pd.DatetimeIndex(index.strftime("%Y-%m-%d"))
+    return index.normalize()

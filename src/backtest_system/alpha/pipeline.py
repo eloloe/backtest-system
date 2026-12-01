@@ -8,10 +8,11 @@ The order is fixed:
 4. Group-neutralize by subtracting the group mean.
 5. Scale so the day's absolute weights sum to 1.
 6. Apply linear decay to those normalized weights.
-7. Truncate each name.
-8. Scale again, unless that second scale is turned off.
-9. Multiply by the book. The book does not grow with profits.
-10. Profit on the next session is the position times that session's
+7. Truncate each name and put the leftover gross back on names still
+   under the cap, repeating until every name is inside the cap.
+   Turning the second scale off clips once and leaves the gross short.
+8. Multiply by the book. The book does not grow with profits.
+9. Profit on the next session is the position times that session's
    close-to-close return. That is delay 1: today's close is known,
    and it does not earn today's already-finished move.
 
@@ -73,9 +74,7 @@ def run_alpha(
     if panel is None:
         from backtest_system.alpha.panel import load_panel
 
-        panel, loaded = load_panel(settings)
-        notes.extend(loaded)
-    notes.extend(_group_notes(settings, panel))
+        panel = load_panel(settings)
 
     try:
         raw = evaluate(expression, panel)
@@ -83,8 +82,6 @@ def run_alpha(
         raise PipelineError(str(exc)) from exc
 
     weights, stages, gpu = build_weights(raw, settings, panel.groups, panel.universe)
-    if settings.use_gpu and not gpu:
-        notes.append("CuPy was not used. Weight scaling stayed on the CPU.")
     gross, net, traded = simulate(weights, panel.fields["close"], settings.booksize, settings.cost_bps)
     pnl_index = panel.dates[1:]
     gross_s = pd.Series(gross, index=pnl_index, name="pnl_gross")
@@ -118,9 +115,7 @@ def run_alpha(
             settings.holdout_start,
             settings.end,
         )
-        if len(hold_g) == 0:
-            notes.append("holdout window has no profit days")
-        else:
+        if len(hold_g):
             holdout_metrics = performance(
                 hold_g.to_numpy(),
                 hold_t.to_numpy(),
@@ -129,11 +124,10 @@ def run_alpha(
                 cost_bps=settings.cost_bps,
                 net_pnl=hold_n.to_numpy(),
             )
-            notes.append("pass/fail uses the test window only; the holdout is reported beside it")
 
     sub_sharpe = None
     sub_size = 0
-    univ_size = int(panel.instruments.size)
+    univ_size = int(np.asarray(panel.universe).any(axis=0).sum())
     if run_checks and univ_size >= 4:
         liquid = _liquid_names(panel)
         sub_size = len(liquid)
@@ -153,9 +147,6 @@ def run_alpha(
         )
         sub_metrics = performance(cut_g.to_numpy(), cut_t.to_numpy(), settings.booksize, 0.0)
         sub_sharpe = sub_metrics["sharpe"]
-        notes.append(
-            f"sub-universe keeps the {sub_size} names with higher average dollar volume"
-        )
 
     pool_pairs: list[tuple[str, float, float]] = []
     pool_empty = True
@@ -214,15 +205,13 @@ def build_weights(raw, settings: AlphaSettings, groups, universe) -> tuple[np.nd
     neutral = clean if labels is None else group_neutralize(clean, labels)
     scaled, gpu = scale_to_unit_gross(neutral, use_gpu=settings.use_gpu)
     decayed = decay_weights(scaled, int(settings.decay))
-    truncated = decayed
-    if settings.truncation is not None:
-        limit = float(settings.truncation)
-        truncated = np.clip(decayed, -limit, limit)
-    if settings.rescale_after_truncation:
-        final, gpu_again = scale_to_unit_gross(truncated, use_gpu=settings.use_gpu)
-        gpu = gpu or gpu_again
-    else:
-        final = np.where(np.isfinite(truncated), truncated, 0.0)
+    truncated, final, gpu_again = _enforce_cap(
+        decayed,
+        settings.truncation,
+        settings.rescale_after_truncation,
+        settings.use_gpu,
+    )
+    gpu = gpu or gpu_again
     stages = {
         "clean": clean,
         "neutral": neutral,
@@ -270,32 +259,59 @@ def _neutral_labels(settings: AlphaSettings, groups, n: int):
     return labels
 
 
-def _group_notes(settings: AlphaSettings, panel) -> list[str]:
-    kind = settings.neutralization
-    if kind in {"none", "market"}:
-        return []
-    labels = np.asarray(panel.groups.get(kind, []))
-    if labels.size == 0:
-        return []
-    unique = {str(item) for item in labels.tolist()}
-    notes = []
-    if unique <= {"Unclassified"}:
-        notes.append(f"every name is Unclassified, so {kind} neutralization matches the market")
-    elif kind == "subindustry":
-        industry = np.asarray(panel.groups.get("industry", []))
-        if industry.shape == labels.shape and np.array_equal(industry.astype(str), labels.astype(str)):
-            notes.append("this snapshot's subindustry labels repeat industry, so the two settings match")
-    return notes
+def _enforce_cap(weights, limit, rescale: bool, use_gpu: bool):
+    values = np.where(np.isfinite(weights), weights, 0.0)
+    if limit is None:
+        if rescale:
+            final, gpu = scale_to_unit_gross(values, use_gpu=use_gpu)
+            return final, final, gpu
+        return values, values, False
+    cap = float(limit)
+    if not rescale:
+        clipped = np.clip(values, -cap, cap)
+        return clipped, clipped, False
+    unit, gpu = scale_to_unit_gross(values, use_gpu=use_gpu)
+    final = _truncate_iter(unit, cap)
+    clipped = np.clip(unit, -cap, cap)
+    return clipped, final, gpu
+
+
+def _truncate_iter(weights: np.ndarray, limit: float, rounds: int = 40) -> np.ndarray:
+    """Clip, then hand the leftover gross to names still under the cap."""
+    w = np.array(weights, dtype=float, copy=True)
+    for _ in range(rounds):
+        if np.all(np.abs(w) <= limit + 1e-8):
+            breach = np.abs(w) > limit
+            return np.where(breach, np.sign(w) * limit, w)
+        w = np.clip(w, -limit, limit)
+        locked = np.abs(w) >= limit - 1e-12
+        free = ~locked
+        locked_gross = (np.abs(w) * locked).sum(axis=1, keepdims=True)
+        free_gross = (np.abs(w) * free).sum(axis=1, keepdims=True)
+        target = 1.0 - locked_gross
+        can = (free_gross > 1e-15) & (target > 1e-15)
+        scale = np.ones_like(free_gross)
+        np.divide(target, free_gross, out=scale, where=can)
+        w = np.where(free & can, w * scale, w)
+    return np.clip(w, -limit, limit)
 
 
 def _liquid_names(panel) -> list[str]:
     dollar = panel.fields["dollar_volume"]
+    eligible = np.asarray(panel.universe).any(axis=0)
     with np.errstate(all="ignore"):
         average = np.nanmean(np.where(np.isfinite(dollar), dollar, np.nan), axis=0)
-    average = np.where(np.isfinite(average), average, -np.inf)
-    order = np.argsort(-average)
-    count = max(len(order) // 2, 1)
-    picked = [str(panel.instruments[i]) for i in order[:count]]
+    average = np.where(eligible & np.isfinite(average), average, -np.inf)
+    order = np.argsort(-average, kind="mergesort")
+    alive = int(np.sum(average > -np.inf))
+    count = max(alive // 2, 1)
+    picked = []
+    for i in order:
+        if average[i] == -np.inf:
+            break
+        picked.append(str(panel.instruments[i]))
+        if len(picked) >= count:
+            break
     return picked
 
 

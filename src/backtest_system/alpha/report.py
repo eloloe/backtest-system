@@ -39,7 +39,7 @@ def make_figures(result) -> dict[str, go.Figure]:
         go.Scatter(
             x=result.pnl_gross.index,
             y=result.pnl_gross.cumsum(),
-            name="毛利 gross",
+            name="毛利",
             line=dict(color=_BLUE, width=2),
         )
     )
@@ -47,18 +47,18 @@ def make_figures(result) -> dict[str, go.Figure]:
         go.Scatter(
             x=result.pnl_net.index,
             y=result.pnl_net.cumsum(),
-            name=f"淨利 net ({_num(result.settings.cost_bps, 1)} bps)",
+            name=f"淨利 {_num(result.settings.cost_bps, 0)} bps",
             line=dict(color=_ORANGE, width=2),
         )
     )
-    _dress(equity, "累計損益 cumulative profit", f"{currency}")
+    _dress(equity, "累計損益", currency)
 
     draw = go.Figure()
     draw.add_trace(
         go.Scatter(
             x=result.pnl_gross.index,
             y=_underwater(result.pnl_gross, half),
-            name="毛利 gross",
+            name="毛利",
             fill="tozeroy",
             line=dict(color=_RED, width=1.5),
             fillcolor="rgba(248, 81, 73, 0.28)",
@@ -68,11 +68,11 @@ def make_figures(result) -> dict[str, go.Figure]:
         go.Scatter(
             x=result.pnl_net.index,
             y=_underwater(result.pnl_net, half),
-            name="淨利 net",
+            name="淨利",
             line=dict(color=_ORANGE, width=1.5),
         )
     )
-    _dress(draw, "回撤 drawdown, divided by half the book", "fraction of half book")
+    _dress(draw, "最大回撤", "一半本金")
     draw.update_yaxes(tickformat=".1%")
 
     turn = go.Figure()
@@ -80,11 +80,11 @@ def make_figures(result) -> dict[str, go.Figure]:
         go.Scatter(
             x=result.dollars_traded.index,
             y=result.dollars_traded / book,
-            name="換手 turnover",
+            name="週轉率",
             line=dict(color=_PURPLE, width=1.4),
         )
     )
-    _dress(turn, "換手 turnover", "dollars traded / book", height=320)
+    _dress(turn, "週轉率", "週轉率", height=320)
     turn.update_yaxes(tickformat=".0%")
     return {"equity": equity, "drawdown": draw, "turnover": turn}
 
@@ -93,13 +93,12 @@ def render_html(result) -> str:
     figures = make_figures(result)
     charts = "".join(
         [
-            _panel("累計損益", "本金固定，獲利不再投入。毛利沒有交易成本。", _div(figures["equity"], js=True)),
-            _panel("回撤", "曲線是累計損益從高點掉下來的幅度，除以一半本金。", _div(figures["drawdown"])),
-            _panel("換手", "當天獲利所對應的那次調倉，成交金額除以本金。", _div(figures["turnover"])),
+            _panel("累計損益", _div(figures["equity"], js=True)),
+            _panel("最大回撤", _div(figures["drawdown"])),
+            _panel("週轉率", _div(figures["turnover"])),
         ]
     )
     metrics = result.metrics
-    currency = result.settings.currency
     body = f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -171,39 +170,29 @@ footer {{ color: {_MUTED}; font-size: 0.8rem; margin-top: 18px; }}
 <body>
 <main>
   <header class="hero">
-    <p class="kicker">Alpha backtest · delay 1</p>
+    <p class="kicker">回測</p>
     <h1>{html.escape(result.expression)}</h1>
     <p class="meta">{html.escape(_meta(result))}</p>
   </header>
   <section class="kpis">
-    {_kpi("夏普 Sharpe", _num(metrics["sharpe"]), "毛利 gross", "neu")}
-    {_kpi("報酬 Returns", _pct(metrics["returns"]), "一半本金 half book", _tone(metrics["returns"]))}
-    {_kpi("回撤 Drawdown", _pct(metrics["drawdown"]), "一半本金 half book", "neg" if _bad(metrics["drawdown"]) else "neu")}
-    {_kpi("適應度 Fitness", _num(metrics["fitness"]), "用上面的報酬", "neu")}
-    {_kpi("換手 Turnover", _pct(metrics["turnover"]), "成交金額 / 本金", "neu")}
-    {_kpi("單位利潤 Margin", _num(metrics["margin"], 4), "損益 / 成交金額", _tone(metrics["margin"]))}
+    {_kpi("夏普值", _num(metrics["sharpe"]), "毛利", "neu")}
+    {_kpi("報酬率", _pct(metrics["returns"]), "一半本金", _tone(metrics["returns"]))}
+    {_kpi("最大回撤", _pct(metrics["drawdown"]), "一半本金", "neg" if _bad(metrics["drawdown"]) else "neu")}
+    {_kpi("適應度", _num(metrics["fitness"]), "一半本金", "neu")}
+    {_kpi("週轉率", _pct(metrics["turnover"]), "", "neu")}
+    {_kpi("每元損益", _num(metrics["margin"], 4), "", _tone(metrics["margin"]))}
   </section>
   <p class="secondary">
-    全本金對照，不是標題數字。Full book, secondary reference only:
-    報酬 <strong>{_pct(metrics["returns_full_book"])}</strong>,
-    回撤 <strong>{_pct(metrics["drawdown_full_book"])}</strong>.
-    本金 { _money(metrics["booksize"]) } {html.escape(currency)}，標題用的一半是 { _money(metrics["half_book"]) } {html.escape(currency)}。
-  </p>
-  <p class="secondary">
-    扣成本 net, {_num(result.settings.cost_bps, 1)} bps per dollar traded, same half-book denominator:
-    夏普 <strong>{_num(metrics["net_sharpe"])}</strong>,
-    報酬 <strong>{_pct(metrics["net_returns"])}</strong>,
-    回撤 <strong>{_pct(metrics["net_drawdown"])}</strong>.
+    全本金 報酬率 <strong>{_pct(metrics["returns_full_book"])}</strong>
+    最大回撤 <strong>{_pct(metrics["drawdown_full_book"])}</strong>
+    淨利 夏普值 <strong>{_num(metrics["net_sharpe"])}</strong>
+    報酬率 <strong>{_pct(metrics["net_returns"])}</strong>
+    最大回撤 <strong>{_pct(metrics["net_drawdown"])}</strong>
   </p>
   {_checks_block(result)}
   {charts}
   {_yearly_block(result)}
   {_holdout_block(result)}
-  {_notes_block(result)}
-  <footer>
-    研究用的固定本金。Delay 1：用當天收盤做出權重，賺下一個交易日的收盤到收盤。
-    毛利不含成本。可交易性不在這次回測裡。
-  </footer>
 </main>
 </body>
 </html>
@@ -259,35 +248,30 @@ def write_report(result, output_dir) -> dict[str, Path]:
 def format_text(result) -> str:
     metrics = result.metrics
     rows = [
-        ("Sharpe", _num(metrics["sharpe"]), "gross, headline"),
-        ("Returns", _pct(metrics["returns"]), "half book, headline"),
-        ("Drawdown", _pct(metrics["drawdown"]), "half book, headline"),
-        ("Fitness", _num(metrics["fitness"]), "uses half-book returns"),
-        ("Turnover", _pct(metrics["turnover"]), "dollars traded / book"),
-        ("Margin", _num(metrics["margin"], 4), "profit / dollars traded"),
-        ("Returns full book", _pct(metrics["returns_full_book"]), "secondary"),
-        ("Drawdown full book", _pct(metrics["drawdown_full_book"]), "secondary"),
-        ("Net Sharpe", _num(metrics["net_sharpe"]), f"{_num(result.settings.cost_bps, 1)} bps"),
-        ("Net returns", _pct(metrics["net_returns"]), "half book, after cost"),
-        ("Max weight", _pct(metrics["max_weight"]), "final weight"),
+        ("夏普值", _num(metrics["sharpe"]), "毛利"),
+        ("報酬率", _pct(metrics["returns"]), "一半本金"),
+        ("最大回撤", _pct(metrics["drawdown"]), "一半本金"),
+        ("適應度", _num(metrics["fitness"]), "一半本金"),
+        ("週轉率", _pct(metrics["turnover"]), ""),
+        ("每元損益", _num(metrics["margin"], 4), ""),
+        ("全本金報酬率", _pct(metrics["returns_full_book"]), ""),
+        ("全本金最大回撤", _pct(metrics["drawdown_full_book"]), ""),
+        ("淨利夏普值", _num(metrics["net_sharpe"]), ""),
+        ("淨利報酬率", _pct(metrics["net_returns"]), "一半本金"),
+        ("最大權重", _pct(metrics["max_weight"]), ""),
     ]
-    lines = [f"{label:<22}{value:>12}    {note}" for label, value, note in rows]
+    lines = [f"{label:<12}{value:>12}    {note}".rstrip() for label, value, note in rows]
     lines.append("")
     for item in result.checks:
-        state = "pass" if item.passed else "fail"
-        lines.append(f"{state:<6}{item.label}    {item.detail}")
+        state = "通過" if item.passed else "未過"
+        lines.append(f"{state}  {item.label}  {item.detail}")
     if result.holdout_metrics:
         hold = result.holdout_metrics
         lines.append("")
-        lines.append("Holdout, not used for pass/fail")
         lines.append(
-            f"{'Sharpe':<22}{_num(hold['sharpe']):>12}    "
-            f"returns {_pct(hold['returns'])} half book, "
-            f"drawdown {_pct(hold['drawdown'])}"
+            f"{'樣本外':<12}{_num(hold['sharpe']):>12}    "
+            f"報酬率 {_pct(hold['returns'])}  最大回撤 {_pct(hold['drawdown'])}"
         )
-    if result.notes:
-        lines.append("")
-        lines.extend(result.notes)
     return "\n".join(lines)
 
 
@@ -322,11 +306,8 @@ def _div(fig: go.Figure, js: bool = False) -> str:
     )
 
 
-def _panel(title: str, caption: str, body: str) -> str:
-    return (
-        f'<section class="section"><h2>{html.escape(title)}</h2>'
-        f"<p>{html.escape(caption)}</p>{body}</section>"
-    )
+def _panel(title: str, body: str) -> str:
+    return f'<section class="section"><h2>{html.escape(title)}</h2>{body}</section>'
 
 
 def _kpi(label: str, value: str, sub: str, tone: str) -> str:
@@ -345,16 +326,16 @@ def _checks_block(result) -> str:
     items = []
     for item in result.checks:
         state = "pass" if item.passed else "fail"
+        word = "通過" if item.passed else "未過"
         items.append(
             '<li class="check">'
-            f'<span class="pill {state}">{state}</span>'
+            f'<span class="pill {state}">{word}</span>'
             f'<span class="rule">{html.escape(item.label)}</span>'
             f'<span class="detail">{html.escape(item.detail)}</span>'
             "</li>"
         )
     return (
-        '<section class="section"><h2>檢查 checks</h2>'
-        "<p>標題數字是毛利、一半本金。通過與否只看測試區間。</p>"
+        '<section class="section"><h2>檢查</h2>'
         f'<ul class="checks">{"".join(items)}</ul></section>'
     )
 
@@ -363,8 +344,8 @@ def _yearly_block(result) -> str:
     if result.yearly is None or result.yearly.empty:
         return ""
     header = (
-        "<tr><th>年</th><th>損益</th><th>夏普</th><th>報酬</th>"
-        "<th>回撤</th><th>換手</th><th>天數</th></tr>"
+        "<tr><th>年</th><th>損益</th><th>夏普值</th><th>報酬率</th>"
+        "<th>最大回撤</th><th>週轉率</th><th>天數</th></tr>"
     )
     rows = []
     currency = result.settings.currency
@@ -381,8 +362,7 @@ def _yearly_block(result) -> str:
             "</tr>"
         )
     return (
-        '<section class="section"><h2>分年 yearly</h2>'
-        "<p>報酬和回撤一樣用一半本金。</p>"
+        '<section class="section"><h2>年度</h2>'
         f"<table>{header}{''.join(rows)}</table></section>"
     )
 
@@ -392,32 +372,32 @@ def _holdout_block(result) -> str:
     if not hold:
         return ""
     return (
-        '<section class="section"><h2>Holdout</h2>'
-        "<p>這段不參與上面的通過與否。報酬和回撤仍是一半本金。</p>"
-        "<table><tr><th></th><th>夏普</th><th>報酬</th><th>回撤</th><th>換手</th><th>適應度</th></tr>"
-        f"<tr><td>holdout</td><td>{_num(hold['sharpe'])}</td><td>{_pct(hold['returns'])}</td>"
+        '<section class="section"><h2>樣本外</h2>'
+        "<table><tr><th></th><th>夏普值</th><th>報酬率</th><th>最大回撤</th><th>週轉率</th><th>適應度</th></tr>"
+        f"<tr><td>樣本外</td><td>{_num(hold['sharpe'])}</td><td>{_pct(hold['returns'])}</td>"
         f"<td>{_pct(hold['drawdown'])}</td><td>{_pct(hold['turnover'])}</td>"
         f"<td>{_num(hold['fitness'])}</td></tr></table></section>"
     )
 
 
-def _notes_block(result) -> str:
-    if not result.notes:
-        return ""
-    items = "".join(f"<li>{html.escape(note)}</li>" for note in result.notes)
-    return f'<section class="section"><h2>附註</h2><ul class="notes">{items}</ul></section>'
-
-
 def _meta(result) -> str:
     settings = result.settings
-    trunc = "off" if settings.truncation is None else f"{settings.truncation:.0%}"
-    rescale = "rescale" if settings.rescale_after_truncation else "no rescale"
+    trunc = "不限" if settings.truncation is None else f"{settings.truncation:.0%}"
+    neutral = {
+        "none": "無",
+        "market": "市場",
+        "sector": "類股",
+        "industry": "產業",
+        "subindustry": "次產業",
+    }.get(settings.neutralization, settings.neutralization)
+    region = "台股" if settings.region.lower() == "tw" else "美股"
+    rank = "每季" if str(settings.rank_frequency).upper() == "Q" else "每月"
     return (
-        f"{settings.region.upper()} · {settings.universe} · {len(result.instruments)} names · "
-        f"neutral {settings.neutralization} · decay {int(settings.decay)} · "
-        f"trunc {trunc}, {rescale} · nan {settings.nan_handling} · "
-        f"book {_money(settings.booksize)} {settings.currency} · "
-        f"{settings.start} to {settings.end}"
+        f"{region} · {settings.universe} · {len(result.instruments)} 檔 · "
+        f"{neutral} · {rank} · 衰減 {int(settings.decay)} · "
+        f"權重上限 {trunc} · "
+        f"{_money(settings.booksize)} {settings.currency} · "
+        f"{settings.start} 至 {settings.end}"
     )
 
 
@@ -427,6 +407,7 @@ def _settings_dict(settings) -> dict:
         "universe": settings.universe,
         "neutralization": settings.neutralization,
         "decay": int(settings.decay),
+        "rank_frequency": settings.rank_frequency,
         "truncation": settings.truncation,
         "rescale_after_truncation": settings.rescale_after_truncation,
         "pasteurize": settings.pasteurize,

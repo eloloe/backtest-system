@@ -46,7 +46,7 @@ section[data-testid="stSidebar"] * { color: #E6EDF3; }
 
 
 @st.cache_resource(show_spinner=False)
-def _cached_panel(region, universe, symbols, start, end, provider):
+def _cached_panel(region, universe, symbols, start, end, provider, rank):
     settings = AlphaSettings(
         region=region,
         universe=universe,
@@ -55,6 +55,7 @@ def _cached_panel(region, universe, symbols, start, end, provider):
         end=end,
         provider=provider or None,
         neutralization="none",
+        rank_frequency=rank,
     )
     return load_panel(settings)
 
@@ -105,38 +106,46 @@ st.markdown(
     """
 <div class="hero">
   <h1>Alpha 回測</h1>
-  <p>寫一條式子，用昨天以前的收盤做出權重，賺下一個交易日。本金固定。標題上的報酬和回撤用一半本金。</p>
 </div>
 """,
     unsafe_allow_html=True,
 )
 
+_NEUTRAL_LABEL = {
+    "none": "無",
+    "market": "市場",
+    "sector": "類股",
+    "industry": "產業",
+    "subindustry": "次產業",
+}
+
 with st.sidebar:
     st.header("式子")
     preset = st.selectbox(
         "範例",
-        ["自己寫"] + [f"#{item.number}  {item.note}" for item in EXAMPLES],
+        ["自己寫"] + [f"#{item.number}" for item in EXAMPLES],
     )
     default_expr = "rank(-ts_delta(close,5))"
     if preset != "自己寫":
-        number = int(preset.split()[0][1:])
+        number = int(preset[1:])
         default_expr = next(item.expression for item in EXAMPLES if item.number == number)
     if st.session_state.get("alpha_preset") != preset:
         st.session_state["alpha_preset"] = preset
         st.session_state["alpha_expr"] = default_expr
-    expression = st.text_area("表達式", key="alpha_expr", height=120)
+    expression = st.text_area("式子", key="alpha_expr", height=120)
     region = st.selectbox("市場", ["us", "tw"], format_func=lambda key: "美股" if key == "us" else "台股")
-    universe = st.selectbox("股票池", ["top30", "top50", "top100", "top500", "tw50"])
-    symbols = st.text_input("指定代碼（逗號，可空白）", value="")
-    neutral = st.selectbox("中性化", list(NEUTRALIZATIONS), index=3)
-    decay = st.number_input("線性衰減天數", min_value=0, max_value=60, value=4)
-    trunc = st.number_input("單一名稱上限", min_value=0.01, max_value=1.0, value=0.08, step=0.01)
-    cost_bps = st.number_input("成本 bps / 成交金額", min_value=0.0, max_value=100.0, value=5.0, step=1.0)
-    start = st.text_input("起始日", value="2021-01-01")
-    end = st.text_input("結束日（不含）", value="2026-01-01")
-    holdout = st.text_input("Holdout 起始（可空白）", value="")
+    universe = st.selectbox("股票池", ["top500", "top100", "top50", "top30", "tw200", "tw50"])
+    rank = st.selectbox("重排", ["M", "Q"], format_func=lambda key: "每月" if key == "M" else "每季")
+    symbols = st.text_input("代碼", value="")
+    neutral = st.selectbox("中性化", list(NEUTRALIZATIONS), index=3, format_func=lambda key: _NEUTRAL_LABEL[key])
+    decay = st.number_input("衰減天數", min_value=0, max_value=60, value=4)
+    trunc = st.number_input("權重上限", min_value=0.01, max_value=1.0, value=0.08, step=0.01)
+    cost_bps = st.number_input("成本 bps", min_value=0.0, max_value=100.0, value=5.0, step=1.0)
+    start = st.text_input("起始日", value="2022-01-01")
+    end = st.text_input("結束日", value="2026-01-01")
+    holdout = st.text_input("樣本外", value="")
     nan_handling = st.selectbox("缺值", ["off", "on"])
-    run = st.button("跑回測", type="primary")
+    run = st.button("回測", type="primary")
 
 if run:
     st.session_state["alpha_request"] = {
@@ -152,13 +161,13 @@ if run:
         "end": end,
         "holdout": holdout,
         "nan_handling": nan_handling,
+        "rank": rank,
     }
 
 request = st.session_state.get("alpha_request")
 if not request:
     st.markdown(
-        '<div class="note">從左邊選一條範例，或貼上 <code>rank(-ts_delta(close,5))</code>，再按跑回測。'
-        "毛利沒有成本；淨利用你設的 bps。通過與否寫在圖的上面。</div>",
+        '<div class="note">選式子，按回測。</div>',
         unsafe_allow_html=True,
     )
     st.stop()
@@ -172,6 +181,7 @@ try:
         neutralization=request["neutral"],
         decay=int(request["decay"]),
         truncation=float(request["trunc"]),
+        rank_frequency=request.get("rank", "M"),
         nan_handling=request["nan_handling"],
         cost_bps=float(request["cost_bps"]),
         start=request["start"],
@@ -180,8 +190,14 @@ try:
     )
     settings.validate()
     with st.spinner("讀價格"):
-        panel, notes = _cached_panel(
-            request["region"], request["universe"], listed, request["start"], request["end"], None
+        panel = _cached_panel(
+            request["region"],
+            request["universe"],
+            listed,
+            request["start"],
+            request["end"],
+            None,
+            request.get("rank", "M"),
         )
     with st.spinner("計算權重和損益"):
         result = run_alpha(request["expression"], settings, panel=panel)
@@ -192,30 +208,32 @@ except (SettingsError, UniverseError, PanelError, PipelineError, DataProviderCon
 metrics = result.metrics
 cards = "".join(
     [
-        _card("夏普 Sharpe", _num(metrics["sharpe"]), "毛利 gross", "neu"),
-        _card("報酬 Returns", _pct(metrics["returns"]), "一半本金 half book", _tone(metrics["returns"])),
-        _card("回撤 Drawdown", _pct(metrics["drawdown"]), "一半本金 half book", "neg"),
-        _card("適應度 Fitness", _num(metrics["fitness"]), "用一半本金的報酬", "neu"),
-        _card("換手 Turnover", _pct(metrics["turnover"]), "成交金額 / 本金", "neu"),
-        _card("單位利潤 Margin", _num(metrics["margin"], 4), "損益 / 成交金額", _tone(metrics["margin"])),
+        _card("夏普值", _num(metrics["sharpe"]), "毛利", "neu"),
+        _card("報酬率", _pct(metrics["returns"]), "一半本金", _tone(metrics["returns"])),
+        _card("最大回撤", _pct(metrics["drawdown"]), "一半本金", "neg"),
+        _card("適應度", _num(metrics["fitness"]), "一半本金", "neu"),
+        _card("週轉率", _pct(metrics["turnover"]), "", "neu"),
+        _card("每元損益", _num(metrics["margin"], 4), "", _tone(metrics["margin"])),
     ]
 )
 st.markdown(f'<div class="kpi-grid">{cards}</div>', unsafe_allow_html=True)
 st.markdown(
-    '<div class="note">全本金對照，不是標題數字。Full book, secondary only: '
-    f'報酬 <b>{_pct(metrics["returns_full_book"])}</b>，'
-    f'回撤 <b>{_pct(metrics["drawdown_full_book"])}</b>。'
-    f'扣成本（一半本金）夏普 {_num(metrics["net_sharpe"])}，報酬 {_pct(metrics["net_returns"])}。</div>',
+    '<div class="note">'
+    f'全本金 報酬率 <b>{_pct(metrics["returns_full_book"])}</b>'
+    f'　最大回撤 <b>{_pct(metrics["drawdown_full_book"])}</b>'
+    f'　淨利 夏普值 {_num(metrics["net_sharpe"])}'
+    f'　報酬率 {_pct(metrics["net_returns"])}'
+    "</div>",
     unsafe_allow_html=True,
 )
 
 if result.checks:
     passed = sum(1 for item in result.checks if item.passed)
-    st.subheader(f"檢查  {passed} / {len(result.checks)} pass")
+    st.subheader(f"檢查  {passed} / {len(result.checks)} 通過")
     left, right = st.columns(2)
     for index, item in enumerate(result.checks):
         column = left if index % 2 == 0 else right
-        state = "pass" if item.passed else "fail"
+        state = "通過" if item.passed else "未過"
         column.markdown(f"**{state}**  {item.label}  \n{item.detail}")
 
 figures = make_figures(result)
@@ -224,17 +242,23 @@ st.plotly_chart(figures["drawdown"], use_container_width=True)
 st.plotly_chart(figures["turnover"], use_container_width=True)
 
 if not result.yearly.empty:
-    st.subheader("分年")
-    show = result.yearly.copy()
+    st.subheader("年度")
+    show = result.yearly.rename(
+        columns={
+            "year": "年",
+            "pnl": "損益",
+            "sharpe": "夏普值",
+            "returns": "報酬率",
+            "drawdown": "最大回撤",
+            "turnover": "週轉率",
+            "days": "天數",
+        }
+    )
     st.dataframe(show, use_container_width=True, hide_index=True)
 
 if result.holdout_metrics:
-    st.subheader("Holdout")
-    st.caption("這段不參與上面的通過與否。")
+    st.subheader("樣本外")
     hold = result.holdout_metrics
     st.write(
-        f"夏普 {_num(hold['sharpe'])}，報酬 {_pct(hold['returns'])}，回撤 {_pct(hold['drawdown'])}"
+        f"夏普值 {_num(hold['sharpe'])}　報酬率 {_pct(hold['returns'])}　最大回撤 {_pct(hold['drawdown'])}"
     )
-
-for note in notes + result.notes:
-    st.caption(note)

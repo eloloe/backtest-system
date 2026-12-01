@@ -51,12 +51,11 @@ def test_stages_follow_the_documented_order():
 
     # Decay 2 on day 2: (1 * day1 + 2 * day2) / 3.
     np.testing.assert_allclose(stages["decay"][1], [1.0 / 6.0, -1.0 / 6.0])
-    # 1/6 is above the 0.1 cap, so the cap binds before the second scale.
+    # Two names cannot sum to 1 and both stay inside 0.1. The cap wins.
     np.testing.assert_allclose(stages["truncate"][1], [0.1, -0.1])
-    np.testing.assert_allclose(stages["final"][1], [0.5, -0.5])
-    # Second scale puts the gross back to 1. Day 1's cap also reopens to 0.5.
-    np.testing.assert_allclose(stages["final"][0], [-0.5, 0.5])
-    assert abs(np.abs(stages["final"][1]).sum() - 1.0) < 1e-12
+    np.testing.assert_allclose(stages["final"][1], [0.1, -0.1])
+    np.testing.assert_allclose(stages["final"][0], [-0.1, 0.1])
+    assert np.max(np.abs(stages["final"])) <= 0.1 + 1e-12
 
 
 def test_nan_handling_changes_the_group_mean():
@@ -130,8 +129,21 @@ def test_run_writes_half_book_headline_and_a_subuniverse():
     assert len(result.checks) == 6
     assert result.stages["final"].shape == close.shape
     assert result.pnl_gross.index[0] == panel.dates[1]
-    # Absolute weights sum to 1 once the book is on, ignoring all-zero warmup rows.
-    gross = np.abs(result.stages["final"]).sum(axis=1)
-    live = gross > 0
-    assert live.any()
-    np.testing.assert_allclose(gross[live], 1.0, atol=1e-8)
+    final = result.stages["final"]
+    assert np.nanmax(np.abs(final)) <= 0.08 + 1e-8
+
+
+def test_iterative_truncation_restores_gross_without_breaking_the_cap():
+    raw = np.array([[10.0, 1.0, 1.0, 1.0, 1.0]])
+    universe = np.ones_like(raw, dtype=bool)
+    groups = {"industry": np.array(["A", "A", "A", "A", "A"])}
+    settings = _settings(neutralization="none", truncation=0.3)
+    final, _stages, _gpu = build_weights(raw, settings, groups, universe)
+    assert np.max(np.abs(final)) <= 0.3 + 1e-8
+    np.testing.assert_allclose(np.abs(final).sum(), 1.0, atol=1e-8)
+    np.testing.assert_allclose(final[0, 0], 0.3, atol=1e-8)
+
+    clipped = _settings(neutralization="none", truncation=0.3, rescale_after_truncation=False)
+    once, _stages, _gpu = build_weights(raw, clipped, groups, universe)
+    assert np.max(np.abs(once)) <= 0.3 + 1e-8
+    assert np.abs(once).sum() < 1.0

@@ -31,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("expression", help='例如 rank(-ts_delta(close,5))')
     run.add_argument("--region", default="us", choices=["us", "tw"])
     run.add_argument("--universe", default="top100")
+    run.add_argument("--rank", default="M", choices=["M", "Q"], help="每月 M 或每季 Q 依成交金額重排")
     run.add_argument("--symbols", help="逗號分隔，蓋過 universe 名單")
     run.add_argument("--neutral", default="industry", choices=NEUTRALIZATIONS)
     run.add_argument("--decay", type=int, default=0, help="線性衰減的天數，0 或 1 表示不平滑")
@@ -70,6 +71,7 @@ def _run(args) -> int:
     settings = AlphaSettings(
         region=args.region,
         universe=args.universe,
+        rank_frequency=args.rank,
         symbols=symbols,
         neutralization=args.neutral,
         decay=args.decay,

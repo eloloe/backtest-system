@@ -36,6 +36,17 @@ class CachingProvider(PriceProvider):
         self._write(path, fresh)
         return fresh
 
+    def cached(self, symbol: str, start: str, end: str) -> pd.DataFrame | None:
+        """Return a stored frame, or None when this window was never saved."""
+        return self._read(self._path(symbol, start, end), start, end)
+
+    def store(self, symbol: str, start: str, end: str, frame: pd.DataFrame) -> None:
+        """Keep a frame that was already downloaded, so the next read is local."""
+        fresh = finalize_ohlcv(frame, start, end)
+        if fresh.empty:
+            return
+        self._write(self._path(symbol, start, end), fresh)
+
     def _path(self, symbol: str, start: str, end: str) -> Path:
         symbol_s = symbol.strip()
         start_s = parse_bound(start).strftime("%Y-%m-%d")

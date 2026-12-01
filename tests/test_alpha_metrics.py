@@ -76,7 +76,7 @@ def test_submission_block_is_plain_pass_and_fail():
     by_code = {item.code: item for item in checks}
     assert by_code["max_weight"].passed
     assert by_code["self_correlation"].passed
-    assert "pool is empty" in by_code["self_correlation"].detail
+    assert by_code["self_correlation"].detail == "無"
     weak = dict(stats)
     weak["sharpe"] = -0.2
     blocked = submission_checks(
@@ -89,6 +89,6 @@ def test_submission_block_is_plain_pass_and_fail():
     )
     sub = next(item for item in blocked if item.code == "sub_universe")
     assert not sub.passed
-    assert "not positive" in sub.detail
+    assert sub.detail == "-0.200"
     assert by_code["sharpe"].passed in {True, False}
-    assert by_code["sharpe"].label == "Sharpe > 1.25"
+    assert by_code["sharpe"].label == "夏普值 > 1.25"

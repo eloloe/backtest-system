@@ -11,7 +11,7 @@ from backtest_system.alpha.pipeline import run_alpha
 from backtest_system.alpha.pool import AlphaPool
 from backtest_system.alpha.report import format_text, render_html, write_report
 from backtest_system.alpha.settings import AlphaSettings
-from backtest_system.alpha.universes import bundled_count, resolve_universe
+from backtest_system.alpha.universes import parse_sp500_frame, parse_twse_payload, universe_size
 
 
 def _result():
@@ -47,15 +47,18 @@ def _result():
 def test_html_labels_half_book_as_headline_and_full_book_as_secondary():
     result = _result()
     page = render_html(result)
-    assert "一半本金 half book" in page
-    assert "全本金對照" in page
-    assert "不是標題數字" in page
-    assert "累計損益" in page
-    assert "回撤" in page
+    assert "一半本金" in page
+    assert "全本金" in page
+    assert "報酬率" in page
+    assert "最大回撤" in page
+    assert "週轉率" in page
+    assert "不是標題數字" not in page
+    assert "附註" not in page
+    assert "可交易性" not in page
     text = format_text(result)
-    assert "half book, headline" in text
-    assert "secondary" in text
-    assert "pass" in text or "fail" in text
+    assert "一半本金" in text
+    assert "全本金" in text
+    assert "通過" in text or "未過" in text
 
 
 def test_write_report_round_trip(tmp_path):
@@ -106,13 +109,32 @@ def test_cli_examples_and_bad_settings(capsys):
     assert main(["run", "rank("]) == 1
 
 
-def test_bundled_universe_is_a_snapshot_not_a_live_index():
-    rows, notes = resolve_universe("us", "top500", None)
-    assert len(rows) == bundled_count("us")
-    assert len(rows) <= 500
-    assert notes
-    tw, _notes = resolve_universe("tw", "tw50", None)
-    assert tw[0][0].endswith(".TW")
-    custom, custom_notes = resolve_universe("us", "top500", ["AAPL", "NOPE"])
-    assert custom[1][1] == "Unclassified"
-    assert "listed symbols" in custom_notes[0]
+def test_universe_sizes_and_constituent_parsers():
+    import pandas as pd
+
+    assert universe_size("us", "top500") == 500
+    assert universe_size("us", "liquid") == 500
+    assert universe_size("tw", "tw") == 200
+    assert universe_size("tw", "tw50") == 50
+    assert universe_size("tw", "liquid") == 200
+    frame = pd.DataFrame(
+        {
+            "Symbol": ["BRK.B", "AAPL"],
+            "GICS Sector": ["Financials", "Information Technology"],
+            "GICS Sub-Industry": ["Multi-Sector Holdings", "Technology Hardware"],
+        }
+    )
+    rows = parse_sp500_frame(frame)
+    assert rows[0][0] == "BRK-B"
+    assert rows[1][2] == "Technology Hardware"
+    tw = parse_twse_payload(
+        [
+            {"公司代號": "2330", "產業別": "24"},
+            {"公司代號": "2882", "產業別": "17"},
+            {"公司代號": "910322", "產業別": "91"},
+        ]
+    )
+    assert tw[0] == ("2330.TW", "電子", "半導體", "半導體")
+    assert tw[1][0] == "2882.TW"
+    assert tw[1][1] == "金融"
+    assert len(tw) == 2

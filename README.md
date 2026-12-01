@@ -382,52 +382,32 @@ Walk-forward 的核心衛星格點把權重釘在 70/30，只換袖的做法，�
 
 ## Alpha 表達式
 
-這一段是另一條回測，跟上面的下一根開盤成交分開。你寫一條式子，例如某檔比其他檔「近五天跌得多」，引擎做成每天的多空權重。研究用，不考慮買不買得到。
+寫一條式子，做成每天的多空權重。本金固定，預設 20,000,000。標題上的報酬率、最大回撤、適應度用一半本金。
 
-權重用到當天收盤。賺的是下一個交易日的收盤到收盤。本金維持你設的數字，獲利不滾進去。預設本金 20,000,000（美股是美元，台股是台幣）。
-
-標題上的報酬、回撤、適應度，分母都是一半本金（預設 10,000,000）。這是要跟那套以一半本金當資金的算法對齊。全本金的報酬和回撤另列，字比較小，只給想跟買進持有比的人看，不是標題。
-
-毛利沒有交易成本。另外畫一條淨利：每成交 1 元扣你設的 bps，預設 5。
-
-通過與否只看測試區間的毛利，規則寫在報告上：夏普大於 1.25、適應度大於 1、換手介於 1% 和 70%、單一名稱權重小於 10%、流動性較高的那一半子宇宙、以及跟池子裡舊 alpha 的損益相關低於 0.7（或者夏普至少高一成）。
-
-### 步驟
+美股股票池從現在的 S&P 500 成分裡，依 20 日平均成交金額取前 N 檔，每月重排（`--rank Q` 改每季）。台股從現在的上市股票取前 50、150 或 200 檔，同一種排法。成分股用現在的名單，已下市的不在裡面。
 
 ```bash
 pip install -e ".[dev]"
 python -m backtest_system.alpha examples
 python -m backtest_system.alpha run "rank(-ts_delta(close,5))" \
-    --region us --universe top30 --neutral industry --decay 4 --trunc 0.08
+    --region us --universe top500 --neutral industry --decay 4 --trunc 0.08
 ```
 
-報告在 `output/alpha/report.html`。有累計損益（毛利和淨利）、回撤、換手、分年表、通過與否。
+報告在 `output/alpha/report.html`。畫面：`streamlit run app.py`，打開 Alpha。
 
-股票池 `top30` / `top50` / `top100` / `top500` 是一份靜態大型股名單，不是當時的指數成分。台股用 `--region tw --universe tw50`，代碼走現有的 Yahoo（`.TW`）或你選的 provider。這個 repo 沒有 FinMind 客戶端。
-
-`vwap` 用 (高 + 低 + 收) / 3，因為日線沒有真正的成交量加權價。產業別是手標的粗分類；子產業這份名單跟產業相同。
-
-畫面：`streamlit run app.py`，側欄打開 Alpha。
+台股代碼走現有的 Yahoo（`.TW`）或你選的 provider。
 
 ### Expression backtest
 
-This is a separate path from the next-open fills above. An expression becomes a long/short book. Tradability is ignored.
+An expression becomes a long/short book on a fixed book size. Headline returns, drawdown, and fitness use half the book.
 
-The weight uses today's close and earns the next session's close-to-close return (delay 1). The book stays at the size you set. Profits are not reinvested. The default book is 20,000,000, in USD for the US list and TWD for Taiwan.
-
-Headline returns, drawdown, and fitness all divide by half the book (10,000,000 by default). Full-book returns and drawdown are printed smaller, as a secondary reference for anyone comparing with a long-only book. They are not the headline.
-
-Gross profit has no cost. A second curve charges a flat number of basis points per dollar traded (default 5).
-
-Pass/fail uses gross profit on the test window: Sharpe above 1.25, fitness above 1, turnover between 1% and 70%, max name weight under 10%, a liquid-half sub-universe check, and correlation under 0.7 with the pool (or a Sharpe at least 10% higher).
+The US pool is the current S&P 500, cut to the top N by 20-day average dollar volume and re-ranked each month (`--rank Q` for quarters). Taiwan uses the current TWSE list, cut to the top 50, 150, or 200 the same way. The constituent list is today's list, so names that have left the market are absent.
 
 ```bash
 python -m backtest_system.alpha run "rank(-ts_delta(close,5))" \
     --region us --universe top500 --neutral industry --decay 4 --trunc 0.08 \
-    --start 2021-01-01 --end 2026-01-01 --holdout 2024-01-01
+    --start 2022-01-01 --end 2026-01-01 --holdout 2025-01-01
 ```
-
-Open `output/alpha/report.html`. Ten stored formulas are listed with `python -m backtest_system.alpha examples`.
 
 ## 免責聲明
 

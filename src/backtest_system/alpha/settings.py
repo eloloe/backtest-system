@@ -23,6 +23,8 @@ class SettingsError(ValueError):
 class AlphaSettings:
     region: str = "us"
     universe: str = "top100"
+    # M: re-rank the liquid names at each month-end. Q: each quarter-end.
+    rank_frequency: str = "M"
     symbols: tuple[str, ...] | None = None
     neutralization: str = "industry"
     decay: int = 0
@@ -44,6 +46,13 @@ class AlphaSettings:
     def validate(self) -> None:
         if self.region.strip().lower() not in {"us", "tw"}:
             raise SettingsError("region must be us or tw")
+        key = str(self.rank_frequency).strip().upper()
+        if key in {"M", "MONTH", "MONTHLY"}:
+            self.rank_frequency = "M"
+        elif key in {"Q", "QUARTER", "QUARTERLY"}:
+            self.rank_frequency = "Q"
+        else:
+            raise SettingsError("rank frequency must be M or Q")
         if self.neutralization not in NEUTRALIZATIONS:
             raise SettingsError(
                 "neutralization must be none, market, sector, industry, or subindustry"

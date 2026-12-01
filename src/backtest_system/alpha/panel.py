@@ -137,27 +137,19 @@ def _groups(groups, names: list[str]) -> dict[str, np.ndarray]:
     return out
 
 
-def load_panel(settings) -> tuple[Panel, list[str]]:
+def load_panel(settings) -> Panel:
     """Pull daily bars through the project's price loader and align them."""
-    from backtest_system.alpha.universes import resolve_universe
+    from backtest_system.alpha.universes import liquidity_mask, resolve_universe
     from backtest_system.data import fetch_data
 
-    rows, notes = resolve_universe(settings.region, settings.universe, _listed(settings.symbols))
+    rows, top_n = resolve_universe(settings.region, settings.universe, _listed(settings.symbols))
     frames = _fetch_all(rows, settings, fetch_data)
     if not frames:
-        raise PanelError(
-            "no prices came back. Check the symbols, the dates, and the data provider."
-        )
-    missing = [symbol for symbol, *_rest in rows if symbol not in frames]
-    if missing:
-        preview = ", ".join(missing[:8])
-        extra = "" if len(missing) <= 8 else f" and {len(missing) - 8} more"
-        notes.append(f"no prices for {preview}{extra}")
-
+        raise PanelError("沒有價格")
     kept = [row for row in rows if row[0] in frames]
     dates = _union_dates(frames, kept)
     if len(dates) < 2:
-        raise PanelError("need at least two sessions to earn a next-day return")
+        raise PanelError("至少需要兩個交易日")
 
     names = [row[0] for row in kept]
     fields = {
@@ -173,15 +165,24 @@ def load_panel(settings) -> tuple[Panel, list[str]]:
         "industry": np.array([row[2] for row in kept], dtype=object),
         "subindustry": np.array([row[3] for row in kept], dtype=object),
     }
-    panel = Panel(
+    tradable = np.isfinite(fields["close"]) & (fields["close"] > 0)
+    if top_n is None:
+        universe = tradable
+    else:
+        ranked = liquidity_mask(
+            fields["dollar_volume"],
+            dates,
+            top_n,
+            frequency=getattr(settings, "rank_frequency", "M"),
+        )
+        universe = tradable & ranked
+    return Panel(
         dates=dates,
         instruments=pd.Index(names, name="instrument"),
         fields=fields,
         groups=groups,
-        universe=np.isfinite(fields["close"]) & (fields["close"] > 0),
+        universe=universe,
     )
-    notes.append(f"{len(names)} names, {len(dates)} sessions")
-    return panel, notes
 
 
 def _listed(symbols):
@@ -191,27 +192,153 @@ def _listed(symbols):
 
 
 def _fetch_all(rows, settings, fetch_data):
-    from concurrent.futures import ThreadPoolExecutor
-
     symbols = []
     seen = set()
     for symbol, *_rest in rows:
         if symbol not in seen:
             seen.add(symbol)
             symbols.append(symbol)
+    provider = (settings.provider or "yahoo").strip().lower()
+    if provider == "yahoo":
+        found, missing = _read_cached(symbols, settings)
+        if missing:
+            print(f"{len(found)} cached, {len(missing)} to fetch", flush=True)
+        chunk = 40
+        for start_at in range(0, len(missing), chunk):
+            found.update(_fetch_yahoo(missing[start_at : start_at + chunk], settings.start, settings.end))
+        _store_cache(
+            {symbol: frame for symbol, frame in found.items() if symbol in set(missing)},
+            settings,
+        )
+        return found
+    return _fetch_threaded(symbols, settings, fetch_data)
+
+
+def _read_cached(symbols, settings):
+    from backtest_system.providers import get_provider
+
+    client = get_provider(settings.provider)
+    cached = getattr(client, "cached", None)
+    found = {}
+    if cached is None:
+        return found, list(symbols)
+    missing = []
+    for symbol in symbols:
+        frame = cached(symbol, settings.start, settings.end)
+        if frame is None or frame.empty:
+            missing.append(symbol)
+            continue
+        found[symbol] = _normalize_frame(frame)
+    return found, missing
+
+
+def _fetch_threaded(symbols, settings, fetch_data):
+    from concurrent.futures import ThreadPoolExecutor
 
     def one(symbol):
         frame = fetch_data(symbol, settings.start, settings.end, settings.provider)
+        if frame is None or frame.empty:
+            frame = fetch_data(symbol, settings.start, settings.end, settings.provider)
         return symbol, frame
 
     found = {}
-    workers = min(4, max(len(symbols), 1))
+    workers = min(8, max(len(symbols), 1))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for symbol, frame in pool.map(one, symbols):
             if frame is None or frame.empty:
                 continue
             found[symbol] = _normalize_frame(frame)
     return found
+
+
+def _fetch_yahoo(symbols, start, end):
+    if not symbols:
+        return {}
+    if len(symbols) == 1:
+        return _fetch_yahoo_one(symbols[0], start, end)
+    try:
+        import yfinance as yf
+
+        data = yf.download(
+            symbols,
+            start=start,
+            end=end,
+            auto_adjust=True,
+            group_by="ticker",
+            threads=True,
+            progress=False,
+        )
+    except Exception:
+        mid = len(symbols) // 2
+        found = _fetch_yahoo(symbols[:mid], start, end)
+        found.update(_fetch_yahoo(symbols[mid:], start, end))
+        return found
+    found = _split_yahoo(data, symbols, start, end)
+    missing = [symbol for symbol in symbols if symbol not in found]
+    if not missing:
+        return found
+    if len(missing) == len(symbols):
+        mid = len(symbols) // 2
+        left = _fetch_yahoo(symbols[:mid], start, end)
+        left.update(_fetch_yahoo(symbols[mid:], start, end))
+        return left
+    found.update(_fetch_yahoo(missing, start, end))
+    return found
+
+
+def _fetch_yahoo_one(symbol, start, end):
+    from backtest_system.providers.base import finalize_ohlcv
+    import yfinance as yf
+
+    try:
+        history = yf.Ticker(symbol).history(start=start, end=end, auto_adjust=True)
+        frame = finalize_ohlcv(history, start, end)
+    except Exception:
+        return {}
+    if frame.empty:
+        return {}
+    return {symbol: frame}
+
+
+def _split_yahoo(data, symbols, start, end):
+    from backtest_system.providers.base import finalize_ohlcv
+
+    found = {}
+    if data is None or len(data) == 0:
+        return found
+    if not isinstance(data.columns, pd.MultiIndex):
+        frame = finalize_ohlcv(data, start, end)
+        if len(symbols) == 1 and not frame.empty:
+            found[symbols[0]] = frame
+        return found
+    tickers = set(data.columns.get_level_values(0))
+    for symbol in symbols:
+        if symbol not in tickers:
+            continue
+        piece = data[symbol].dropna(how="all")
+        if piece.empty:
+            continue
+        try:
+            frame = finalize_ohlcv(piece, start, end)
+        except Exception:
+            continue
+        if frame.empty:
+            continue
+        found[symbol] = frame
+    return found
+
+
+def _store_cache(frames, settings) -> None:
+    if not frames:
+        return
+    from backtest_system.providers import get_provider
+
+    client = get_provider(settings.provider)
+    store = getattr(client, "store", None)
+    if store is None:
+        return
+    for symbol, frame in frames.items():
+        store(symbol, settings.start, settings.end, frame)
 
 
 def _normalize_frame(frame: pd.DataFrame) -> pd.DataFrame:
